@@ -13,7 +13,14 @@ const seedResult = seedIfEmpty();
 console.log(seedResult.message);
 
 const app = express();
-app.use(cors());
+const corsOrigin = process.env.CORS_ORIGIN;
+app.use(
+  cors(
+    corsOrigin
+      ? { origin: corsOrigin, credentials: true }
+      : { origin: false },
+  ),
+);
 app.use(express.json({ limit: "2mb" }));
 
 app.use("/api/v1", api);

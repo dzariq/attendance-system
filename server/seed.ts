@@ -1,4 +1,13 @@
+import { randomBytes, randomInt } from "node:crypto";
 import { db, nowIso } from "./db.js";
+
+function samplePasscode(): string {
+  return String(randomInt(100000, 1000000));
+}
+
+function sampleDeviceKey(label: string): string {
+  return `dk_${label}_${randomBytes(12).toString("hex")}`;
+}
 
 export function seedIfEmpty() {
   const count = db.prepare("SELECT COUNT(*) as c FROM students").get() as {
@@ -18,7 +27,7 @@ export function seedIfEmpty() {
       lan_host: "192.168.1.50",
       port: 8060,
       site_id: "campus-north",
-      device_key: "VF-SN-GATE-A01",
+      device_key: sampleDeviceKey("gate_a"),
     },
     {
       id: "dev_hall_b",
@@ -26,7 +35,7 @@ export function seedIfEmpty() {
       lan_host: "192.168.1.61",
       port: 8060,
       site_id: "block-b",
-      device_key: "VF-SN-HALL-B02",
+      device_key: sampleDeviceKey("hall_b"),
     },
   ];
 
@@ -47,7 +56,7 @@ export function seedIfEmpty() {
       class_name: "Form 3A",
       face_enrolled: 1,
       passcode_enrolled: 1,
-      passcode: "426238",
+      passcode: samplePasscode(),
     },
     {
       id: "STU2024002",
@@ -65,7 +74,7 @@ export function seedIfEmpty() {
       class_name: "Form 3B",
       face_enrolled: 0,
       passcode_enrolled: 1,
-      passcode: "918274",
+      passcode: samplePasscode(),
     },
     {
       id: "STU2024004",
@@ -74,7 +83,7 @@ export function seedIfEmpty() {
       class_name: "Form 3B",
       face_enrolled: 1,
       passcode_enrolled: 1,
-      passcode: "553901",
+      passcode: samplePasscode(),
     },
     {
       id: "STU2024005",
@@ -112,7 +121,7 @@ export function seedIfEmpty() {
 
   return {
     seeded: true,
-    message: `Seeded ${devices.length} devices, ${students.length} students, 1 open session (${sessionId}).`,
+    message: `Seeded ${devices.length} devices, ${students.length} students, 1 open session (${sessionId}). Sample passcodes and device keys are generated at seed time and are not printed.`,
   };
 }
 

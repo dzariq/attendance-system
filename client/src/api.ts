@@ -30,7 +30,7 @@ export type Device = {
   lanHost: string;
   port: number;
   siteId: string | null;
-  deviceKey: string | null;
+  hasDeviceKey?: boolean;
   status: string;
   lastSeenAt: string | null;
   syncState: string | null;

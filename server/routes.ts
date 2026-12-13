@@ -1,9 +1,18 @@
+import { randomInt, timingSafeEqual } from "node:crypto";
 import { Router } from "express";
 import { nanoid } from "nanoid";
 import { db, nowIso } from "./db.js";
 import * as connector from "./device-connector.js";
+import { requireViewer } from "./auth.js";
 
 export const api = Router();
+
+function secretsEqual(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
+}
 
 function rowDevice(r: Record<string, unknown>) {
   return {
@@ -12,7 +21,7 @@ function rowDevice(r: Record<string, unknown>) {
     lanHost: r.lan_host,
     port: r.port,
     siteId: r.site_id,
-    deviceKey: r.device_key,
+    hasDeviceKey: Boolean(r.device_key),
     status: r.status,
     lastSeenAt: r.last_seen_at,
     syncState: r.sync_state,
@@ -103,9 +112,16 @@ function normalizeModality(type: string | undefined): string {
   return t;
 }
 
-// —— Health ——
+// —— Health (public) ——
 api.get("/health", (_req, res) => {
   res.json({ ok: true, service: "device-attendance", modalities: ["face", "passcode"] });
+});
+
+// Admin / portal routes require a signed-in Cursor viewer (simulated in local dev).
+api.use((req, res, next) => {
+  if (req.path.startsWith("/webhooks/")) return next();
+  if (req.path === "/health") return next();
+  return requireViewer(req, res, next);
 });
 
 // —— Devices ——
@@ -387,8 +403,9 @@ api.post("/students/:studentId/enrollment/passcode", (req, res) => {
   if (!student) return res.status(404).json({ error: "Student not found" });
 
   const passcode =
-    req.body?.passcode ||
-    String(Math.floor(100000 + Math.random() * 900000));
+    typeof req.body?.passcode === "string" && /^\d{6}$/.test(req.body.passcode)
+      ? req.body.passcode
+      : String(randomInt(100000, 1000000));
 
   const deviceIds: string[] =
     req.body?.deviceIds?.length > 0
@@ -620,17 +637,22 @@ api.post("/attendance/punches/:punchId/void", (req, res) => {
   res.json({ punchId: row.id, status: "voided" });
 });
 
-// —— Webhook ——
+// —— Webhook (device auth via stored deviceKey; no browser session) ——
 api.post("/webhooks/devices/:deviceId/recognition", (req, res) => {
   const device = db
     .prepare(`SELECT * FROM devices WHERE id = ?`)
     .get(req.params.deviceId) as Record<string, unknown> | undefined;
   if (!device) {
-    // Still ACK quickly for unknown device? Prefer 404 for prototype clarity.
     return res.status(404).json({ error: "Unknown device" });
   }
 
   const body = req.body ?? {};
+  const expectedKey = String(device.device_key || "");
+  const providedKey = String(body.deviceKey || req.get("x-device-key") || "");
+  if (!expectedKey || !providedKey || !secretsEqual(expectedKey, providedKey)) {
+    return res.status(401).json({ error: "invalid device credentials" });
+  }
+
   const personId = body.personId || body.employeeNumber;
   const time = body.time || nowIso();
   const type = body.type || "face";
@@ -644,13 +666,12 @@ api.post("/webhooks/devices/:deviceId/recognition", (req, res) => {
     personId: String(personId),
     time: String(time),
     type: String(type),
-    deviceKey: body.deviceKey,
+    deviceKey: providedKey,
     ip: body.ip,
     raw: body,
     source: "webhook",
   });
 
-  // ACK quickly to device
   res.status(200).json({
     acknowledged: true,
     punchId: result.punch.punchId,

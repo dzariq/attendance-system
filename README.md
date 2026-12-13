@@ -40,7 +40,7 @@ curl -s -X POST http://localhost:8787/api/v1/simulator/recognize \
   -d '{"deviceId":"dev_gate_a","studentId":"STU2024001","modality":"face"}'
 ```
 
-Webhook shape (what a real device would POST):
+Webhook shape (what a real device would POST). `deviceKey` must match the key stored for that device (set at registration / seed; not returned by list APIs):
 
 `POST /api/v1/webhooks/devices/{deviceId}/recognition`
 
@@ -49,10 +49,12 @@ Webhook shape (what a real device would POST):
   "ip": "192.168.1.50",
   "personId": "STU2024001",
   "time": "2026-12-13T02:00:00.000Z",
-  "deviceKey": "VF-SN-GATE-A01",
+  "deviceKey": "<device-secret>",
   "type": "face"
 }
 ```
+
+Admin API routes require a signed-in Cursor viewer on the hosted app (locally a simulated viewer is used).
 
 ## Stack
 
