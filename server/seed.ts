@@ -1,5 +1,5 @@
 import { randomBytes, randomInt } from "node:crypto";
-import { db, nowIso } from "./db.js";
+import { sql, nowIso } from "./db.js";
 
 function samplePasscode(): string {
   return String(randomInt(100000, 1000000));
@@ -9,12 +9,13 @@ function sampleDeviceKey(label: string): string {
   return `dk_${label}_${randomBytes(12).toString("hex")}`;
 }
 
-export function seedIfEmpty() {
-  const count = db.prepare("SELECT COUNT(*) as c FROM students").get() as {
-    c: number;
-  };
+export async function seedIfEmpty() {
+  const countRows = await sql<{ c: string | number }>(
+    "SELECT COUNT(*)::int as c FROM students",
+  );
+  const count = Number(countRows[0]?.c ?? 0);
 
-  if (count.c > 0) {
+  if (count > 0) {
     return { seeded: false, message: "Database already seeded — skipping." };
   }
 
@@ -39,13 +40,12 @@ export function seedIfEmpty() {
     },
   ];
 
-  const insertDevice = db.prepare(`
-    INSERT INTO devices (id, name, lan_host, port, site_id, device_key, status, last_seen_at, sync_state, created_at, updated_at)
-    VALUES (@id, @name, @lan_host, @port, @site_id, @device_key, 'registered', @now, 'idle', @now, @now)
-  `);
-
   for (const d of devices) {
-    insertDevice.run({ ...d, now });
+    await sql(
+      `INSERT INTO devices (id, name, lan_host, port, site_id, device_key, status, last_seen_at, sync_state, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, 'registered', $7, 'idle', $7, $7)`,
+      [d.id, d.name, d.lan_host, d.port, d.site_id, d.device_key, now],
+    );
   }
 
   const students = [
@@ -96,27 +96,36 @@ export function seedIfEmpty() {
     },
   ];
 
-  const insertStudent = db.prepare(`
-    INSERT INTO students (id, name, class_id, class_name, status, face_enrolled, passcode_enrolled, passcode, created_at, updated_at)
-    VALUES (@id, @name, @class_id, @class_name, 'active', @face_enrolled, @passcode_enrolled, @passcode, @now, @now)
-  `);
-
   for (const s of students) {
-    insertStudent.run({ ...s, now });
+    await sql(
+      `INSERT INTO students (id, name, class_id, class_name, status, face_enrolled, passcode_enrolled, passcode, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, $8, $8)`,
+      [
+        s.id,
+        s.name,
+        s.class_id,
+        s.class_name,
+        s.face_enrolled,
+        s.passcode_enrolled,
+        s.passcode,
+        now,
+      ],
+    );
   }
 
   const sessionId = "ses_morning_gate";
-  db.prepare(`
-    INSERT INTO attendance_sessions (id, title, class_id, class_name, site_id, device_id, status, opened_at, closed_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'open', ?, NULL)
-  `).run(
-    sessionId,
-    "Morning gate check-in",
-    null,
-    "All forms",
-    "campus-north",
-    "dev_gate_a",
-    now,
+  await sql(
+    `INSERT INTO attendance_sessions (id, title, class_id, class_name, site_id, device_id, status, opened_at, closed_at)
+     VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, NULL)`,
+    [
+      sessionId,
+      "Morning gate check-in",
+      null,
+      "All forms",
+      "campus-north",
+      "dev_gate_a",
+      now,
+    ],
   );
 
   return {
@@ -130,6 +139,6 @@ const isDirect =
   (process.argv[1].endsWith("seed.ts") || process.argv[1].endsWith("seed.js"));
 
 if (isDirect) {
-  const result = seedIfEmpty();
+  const result = await seedIfEmpty();
   console.log(result.message);
 }

@@ -2,7 +2,7 @@
  * Stub VF-series device connector.
  * Real LAN calls to :8060 are not made in this prototype slice.
  */
-import { db, nowIso } from "./db.js";
+import { sql, nowIso } from "./db.js";
 
 export type ConnectorResult = {
   ok: boolean;
@@ -11,16 +11,20 @@ export type ConnectorResult = {
   message: string;
 };
 
-function log(deviceId: string | null, action: string, detail: unknown) {
-  db.prepare(
+async function log(deviceId: string | null, action: string, detail: unknown) {
+  await sql(
     `INSERT INTO device_connector_log (device_id, action, detail, created_at)
-     VALUES (?, ?, ?, ?)`,
-  ).run(deviceId, action, JSON.stringify(detail), nowIso());
+     VALUES ($1, $2, $3, $4)`,
+    [deviceId, action, JSON.stringify(detail), nowIso()],
+  );
 }
 
-export function bootstrapDevice(deviceId: string, lanHost: string): ConnectorResult {
+export async function bootstrapDevice(
+  deviceId: string,
+  lanHost: string,
+): Promise<ConnectorResult> {
   const action = "setPassWord";
-  log(deviceId, action, { lanHost, note: "stub — would POST /setPassWord" });
+  await log(deviceId, action, { lanHost, note: "stub — would POST /setPassWord" });
   return {
     ok: true,
     stubbed: true,
@@ -29,13 +33,13 @@ export function bootstrapDevice(deviceId: string, lanHost: string): ConnectorRes
   };
 }
 
-export function pushConfig(
+export async function pushConfig(
   deviceId: string,
   lanHost: string,
   httpAddr: string,
-): ConnectorResult {
+): Promise<ConnectorResult> {
   const action = "setConfig";
-  log(deviceId, action, {
+  await log(deviceId, action, {
     lanHost,
     httpAddr,
     recMode: 2,
@@ -50,13 +54,13 @@ export function pushConfig(
   };
 }
 
-export function enrollFace(
+export async function enrollFace(
   deviceId: string,
   studentId: string,
   name: string,
-): ConnectorResult {
+): Promise<ConnectorResult> {
   const action = "faceCreate";
-  log(deviceId, action, {
+  await log(deviceId, action, {
     employeeNumber: studentId,
     name,
     note: "stub — would POST /person/faceCreate",
@@ -69,9 +73,12 @@ export function enrollFace(
   };
 }
 
-export function deleteFace(deviceId: string, studentId: string): ConnectorResult {
+export async function deleteFace(
+  deviceId: string,
+  studentId: string,
+): Promise<ConnectorResult> {
   const action = "faceDelete";
-  log(deviceId, action, {
+  await log(deviceId, action, {
     employeeNumber: studentId,
     note: "stub — would POST /person/faceDelete",
   });
@@ -83,14 +90,14 @@ export function deleteFace(deviceId: string, studentId: string): ConnectorResult
   };
 }
 
-export function syncPasscode(
+export async function syncPasscode(
   deviceId: string,
   studentId: string,
   name: string,
   passcode: string,
-): ConnectorResult {
+): Promise<ConnectorResult> {
   const action = "whiteListSync";
-  log(deviceId, action, {
+  await log(deviceId, action, {
     userType: 404,
     userId: studentId,
     userName: name,
@@ -105,9 +112,12 @@ export function syncPasscode(
   };
 }
 
-export function revokePasscode(deviceId: string, studentId: string): ConnectorResult {
+export async function revokePasscode(
+  deviceId: string,
+  studentId: string,
+): Promise<ConnectorResult> {
   const action = "whiteListRevoke";
-  log(deviceId, action, {
+  await log(deviceId, action, {
     userType: 404,
     userId: studentId,
     note: "stub — would sync revoke",
@@ -120,9 +130,12 @@ export function revokePasscode(deviceId: string, studentId: string): ConnectorRe
   };
 }
 
-export function pingDevice(deviceId: string, lanHost: string): ConnectorResult {
+export async function pingDevice(
+  deviceId: string,
+  lanHost: string,
+): Promise<ConnectorResult> {
   const action = "ping";
-  log(deviceId, action, { lanHost, note: "stub — device unreachable by design" });
+  await log(deviceId, action, { lanHost, note: "stub — device unreachable by design" });
   return {
     ok: true,
     stubbed: true,
@@ -131,11 +144,10 @@ export function pingDevice(deviceId: string, lanHost: string): ConnectorResult {
   };
 }
 
-export function recentConnectorLogs(limit = 40) {
-  return db
-    .prepare(
-      `SELECT id, device_id as deviceId, action, detail, created_at as createdAt
-       FROM device_connector_log ORDER BY id DESC LIMIT ?`,
-    )
-    .all(limit);
+export async function recentConnectorLogs(limit = 40) {
+  return sql(
+    `SELECT id, device_id as "deviceId", action, detail, created_at as "createdAt"
+     FROM device_connector_log ORDER BY id DESC LIMIT $1`,
+    [limit],
+  );
 }

@@ -12,7 +12,7 @@ npm run dev
 - UI: [http://localhost:5173](http://localhost:5173)
 - API: [http://localhost:8787/api/v1](http://localhost:8787/api/v1)
 
-SQLite DB is created at `data/attendance.db` and seeded on first boot (5 students, 2 devices, 1 open session).
+Local data uses PGlite in `.pglite/` (Postgres when `DATABASE_URL` is set for hosted publish). Seeded on first boot when empty (5 students, 2 devices, 1 open session).
 
 ## Admin pages
 
@@ -58,7 +58,7 @@ Admin API routes require a signed-in Cursor viewer on the hosted app (locally a 
 
 ## Stack
 
-- Express + TypeScript + Node built-in SQLite (`node:sqlite`)
+- Express + TypeScript + Postgres (`pg` / `@electric-sql/pglite` locally)
 - React 19 + Vite + React Router
 - Stub device connector (logs intended `:8060` calls; no real VF HTTP)
 

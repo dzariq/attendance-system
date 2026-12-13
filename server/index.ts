@@ -9,7 +9,7 @@ import { seedIfEmpty } from "./seed.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 8787;
 
-const seedResult = seedIfEmpty();
+const seedResult = await seedIfEmpty();
 console.log(seedResult.message);
 
 const app = express();

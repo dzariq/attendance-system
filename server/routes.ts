@@ -1,7 +1,7 @@
 import { randomInt, timingSafeEqual } from "node:crypto";
 import { Router } from "express";
 import { nanoid } from "nanoid";
-import { db, nowIso } from "./db.js";
+import { sql, nowIso } from "./db.js";
 import * as connector from "./device-connector.js";
 import { requireViewer } from "./auth.js";
 
@@ -78,21 +78,19 @@ function rowSession(r: Record<string, unknown>) {
   };
 }
 
-function findOpenSession(deviceId?: string | null) {
+async function findOpenSession(deviceId?: string | null) {
   if (deviceId) {
-    const specific = db
-      .prepare(
-        `SELECT * FROM attendance_sessions WHERE status = 'open' AND (device_id = ? OR device_id IS NULL)
-         ORDER BY opened_at DESC LIMIT 1`,
-      )
-      .get(deviceId) as Record<string, unknown> | undefined;
-    if (specific) return specific;
+    const specific = await sql(
+      `SELECT * FROM attendance_sessions WHERE status = 'open' AND (device_id = $1 OR device_id IS NULL)
+       ORDER BY opened_at DESC LIMIT 1`,
+      [deviceId],
+    );
+    if (specific[0]) return specific[0];
   }
-  return db
-    .prepare(
-      `SELECT * FROM attendance_sessions WHERE status = 'open' ORDER BY opened_at DESC LIMIT 1`,
-    )
-    .get() as Record<string, unknown> | undefined;
+  const rows = await sql(
+    `SELECT * FROM attendance_sessions WHERE status = 'open' ORDER BY opened_at DESC LIMIT 1`,
+  );
+  return rows[0];
 }
 
 function truncateTimeForDedupe(isoOrRaw: string): string {
@@ -125,44 +123,41 @@ api.use((req, res, next) => {
 });
 
 // —— Devices ——
-api.get("/devices", (_req, res) => {
-  const rows = db.prepare(`SELECT * FROM devices ORDER BY name`).all() as Record<
-    string,
-    unknown
-  >[];
+api.get("/devices", async (_req, res) => {
+  const rows = await sql(`SELECT * FROM devices ORDER BY name`);
   res.json({ devices: rows.map(rowDevice) });
 });
 
-api.get("/devices/:deviceId", (req, res) => {
-  const row = db
-    .prepare(`SELECT * FROM devices WHERE id = ?`)
-    .get(req.params.deviceId) as Record<string, unknown> | undefined;
+api.get("/devices/:deviceId", async (req, res) => {
+  const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [
+    req.params.deviceId,
+  ]);
+  const row = rows[0];
   if (!row) return res.status(404).json({ error: "Device not found" });
   res.json(rowDevice(row));
 });
 
-api.post("/devices", (req, res) => {
+api.post("/devices", async (req, res) => {
   const { name, lanHost, port = 8060, siteId, deviceKey } = req.body ?? {};
   if (!name || !lanHost) {
     return res.status(400).json({ error: "name and lanHost are required" });
   }
   const id = req.body.id || `dev_${nanoid(8)}`;
   const now = nowIso();
-  db.prepare(
+  await sql(
     `INSERT INTO devices (id, name, lan_host, port, site_id, device_key, status, last_seen_at, sync_state, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'registered', NULL, 'idle', ?, ?)`,
-  ).run(id, name, lanHost, port, siteId ?? null, deviceKey ?? null, now, now);
-  const row = db.prepare(`SELECT * FROM devices WHERE id = ?`).get(id) as Record<
-    string,
-    unknown
-  >;
-  res.status(201).json(rowDevice(row));
+     VALUES ($1, $2, $3, $4, $5, $6, 'registered', NULL, 'idle', $7, $7)`,
+    [id, name, lanHost, port, siteId ?? null, deviceKey ?? null, now],
+  );
+  const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [id]);
+  res.status(201).json(rowDevice(rows[0]));
 });
 
-api.patch("/devices/:deviceId", (req, res) => {
-  const existing = db
-    .prepare(`SELECT * FROM devices WHERE id = ?`)
-    .get(req.params.deviceId) as Record<string, unknown> | undefined;
+api.patch("/devices/:deviceId", async (req, res) => {
+  const existingRows = await sql(`SELECT * FROM devices WHERE id = $1`, [
+    req.params.deviceId,
+  ]);
+  const existing = existingRows[0];
   if (!existing) return res.status(404).json({ error: "Device not found" });
   const name = req.body.name ?? existing.name;
   const lanHost = req.body.lanHost ?? existing.lan_host;
@@ -171,127 +166,135 @@ api.patch("/devices/:deviceId", (req, res) => {
   const deviceKey =
     req.body.deviceKey !== undefined ? req.body.deviceKey : existing.device_key;
   const now = nowIso();
-  db.prepare(
-    `UPDATE devices SET name=?, lan_host=?, port=?, site_id=?, device_key=?, updated_at=? WHERE id=?`,
-  ).run(name, lanHost, port, siteId, deviceKey, now, req.params.deviceId);
-  const row = db
-    .prepare(`SELECT * FROM devices WHERE id = ?`)
-    .get(req.params.deviceId) as Record<string, unknown>;
-  res.json(rowDevice(row));
+  await sql(
+    `UPDATE devices SET name=$1, lan_host=$2, port=$3, site_id=$4, device_key=$5, updated_at=$6 WHERE id=$7`,
+    [name, lanHost, port, siteId, deviceKey, now, req.params.deviceId],
+  );
+  const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [
+    req.params.deviceId,
+  ]);
+  res.json(rowDevice(rows[0]));
 });
 
-api.post("/devices/:deviceId/bootstrap", (req, res) => {
-  const row = db
-    .prepare(`SELECT * FROM devices WHERE id = ?`)
-    .get(req.params.deviceId) as Record<string, unknown> | undefined;
+api.post("/devices/:deviceId/bootstrap", async (req, res) => {
+  const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [
+    req.params.deviceId,
+  ]);
+  const row = rows[0];
   if (!row) return res.status(404).json({ error: "Device not found" });
-  const result = connector.bootstrapDevice(
+  const result = await connector.bootstrapDevice(
     String(row.id),
     String(row.lan_host),
   );
-  db.prepare(`UPDATE devices SET status='bootstrapped', updated_at=? WHERE id=?`).run(
+  await sql(`UPDATE devices SET status='bootstrapped', updated_at=$1 WHERE id=$2`, [
     nowIso(),
     row.id,
-  );
+  ]);
   res.json({ deviceId: row.id, ...result });
 });
 
-api.post("/devices/:deviceId/config", (req, res) => {
-  const row = db
-    .prepare(`SELECT * FROM devices WHERE id = ?`)
-    .get(req.params.deviceId) as Record<string, unknown> | undefined;
+api.post("/devices/:deviceId/config", async (req, res) => {
+  const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [
+    req.params.deviceId,
+  ]);
+  const row = rows[0];
   if (!row) return res.status(404).json({ error: "Device not found" });
   const base =
     req.body.callbackBase ||
     `${req.protocol}://${req.get("host")}`;
   const httpAddr = `${base}/api/v1/webhooks/devices/${row.id}/recognition`;
-  const result = connector.pushConfig(
+  const result = await connector.pushConfig(
     String(row.id),
     String(row.lan_host),
     httpAddr,
   );
-  db.prepare(
-    `UPDATE devices SET sync_state='config_pushed', updated_at=? WHERE id=?`,
-  ).run(nowIso(), row.id);
+  await sql(
+    `UPDATE devices SET sync_state='config_pushed', updated_at=$1 WHERE id=$2`,
+    [nowIso(), row.id],
+  );
   res.json({ deviceId: row.id, httpAddr, ...result });
 });
 
-api.post("/devices/:deviceId/ping", (req, res) => {
-  const row = db
-    .prepare(`SELECT * FROM devices WHERE id = ?`)
-    .get(req.params.deviceId) as Record<string, unknown> | undefined;
+api.post("/devices/:deviceId/ping", async (req, res) => {
+  const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [
+    req.params.deviceId,
+  ]);
+  const row = rows[0];
   if (!row) return res.status(404).json({ error: "Device not found" });
-  const result = connector.pingDevice(String(row.id), String(row.lan_host));
+  const result = await connector.pingDevice(String(row.id), String(row.lan_host));
   const now = nowIso();
-  db.prepare(`UPDATE devices SET last_seen_at=?, updated_at=? WHERE id=?`).run(
+  await sql(`UPDATE devices SET last_seen_at=$1, updated_at=$2 WHERE id=$3`, [
     now,
     now,
     row.id,
-  );
+  ]);
   res.json({ deviceId: row.id, lastSeenAt: now, ...result });
 });
 
-api.delete("/devices/:deviceId", (req, res) => {
-  const row = db
-    .prepare(`SELECT * FROM devices WHERE id = ?`)
-    .get(req.params.deviceId) as Record<string, unknown> | undefined;
+api.delete("/devices/:deviceId", async (req, res) => {
+  const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [
+    req.params.deviceId,
+  ]);
+  const row = rows[0];
   if (!row) return res.status(404).json({ error: "Device not found" });
-  db.prepare(`UPDATE devices SET status='disabled', updated_at=? WHERE id=?`).run(
+  await sql(`UPDATE devices SET status='disabled', updated_at=$1 WHERE id=$2`, [
     nowIso(),
     row.id,
-  );
+  ]);
   res.json({ deviceId: row.id, status: "disabled" });
 });
 
-api.get("/devices/:deviceId/connector-logs", (req, res) => {
-  const logs = db
-    .prepare(
-      `SELECT id, device_id as deviceId, action, detail, created_at as createdAt
-       FROM device_connector_log WHERE device_id = ? ORDER BY id DESC LIMIT 50`,
-    )
-    .all(req.params.deviceId);
+api.get("/devices/:deviceId/connector-logs", async (req, res) => {
+  const logs = await sql(
+    `SELECT id, device_id as "deviceId", action, detail, created_at as "createdAt"
+     FROM device_connector_log WHERE device_id = $1 ORDER BY id DESC LIMIT 50`,
+    [req.params.deviceId],
+  );
   res.json({ logs });
 });
 
 // —— Students ——
-api.get("/students", (_req, res) => {
-  const rows = db
-    .prepare(`SELECT * FROM students ORDER BY name`)
-    .all() as Record<string, unknown>[];
+api.get("/students", async (_req, res) => {
+  const rows = await sql(`SELECT * FROM students ORDER BY name`);
   res.json({ students: rows.map(rowStudent) });
 });
 
-api.get("/students/:studentId", (req, res) => {
-  const row = db
-    .prepare(`SELECT * FROM students WHERE id = ?`)
-    .get(req.params.studentId) as Record<string, unknown> | undefined;
+api.get("/students/:studentId", async (req, res) => {
+  const rows = await sql(`SELECT * FROM students WHERE id = $1`, [
+    req.params.studentId,
+  ]);
+  const row = rows[0];
   if (!row) return res.status(404).json({ error: "Student not found" });
   res.json(rowStudent(row));
 });
 
-api.post("/students", (req, res) => {
+api.post("/students", async (req, res) => {
   const { name, classId, className, id } = req.body ?? {};
   if (!name) return res.status(400).json({ error: "name is required" });
   const studentId = id || `STU${nanoid(8).toUpperCase()}`;
   const now = nowIso();
   try {
-    db.prepare(
+    await sql(
       `INSERT INTO students (id, name, class_id, class_name, status, face_enrolled, passcode_enrolled, passcode, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'active', 0, 0, NULL, ?, ?)`,
-    ).run(studentId, name, classId ?? null, className ?? null, now, now);
-  } catch {
-    return res.status(409).json({ error: "Student id already exists" });
+       VALUES ($1, $2, $3, $4, 'active', 0, 0, NULL, $5, $5)`,
+      [studentId, name, classId ?? null, className ?? null, now],
+    );
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === "23505") {
+      return res.status(409).json({ error: "Student id already exists" });
+    }
+    throw err;
   }
-  const row = db
-    .prepare(`SELECT * FROM students WHERE id = ?`)
-    .get(studentId) as Record<string, unknown>;
-  res.status(201).json(rowStudent(row));
+  const rows = await sql(`SELECT * FROM students WHERE id = $1`, [studentId]);
+  res.status(201).json(rowStudent(rows[0]));
 });
 
-api.patch("/students/:studentId", (req, res) => {
-  const existing = db
-    .prepare(`SELECT * FROM students WHERE id = ?`)
-    .get(req.params.studentId) as Record<string, unknown> | undefined;
+api.patch("/students/:studentId", async (req, res) => {
+  const existingRows = await sql(`SELECT * FROM students WHERE id = $1`, [
+    req.params.studentId,
+  ]);
+  const existing = existingRows[0];
   if (!existing) return res.status(404).json({ error: "Student not found" });
   const name = req.body.name ?? existing.name;
   const classId =
@@ -300,32 +303,34 @@ api.patch("/students/:studentId", (req, res) => {
     req.body.className !== undefined ? req.body.className : existing.class_name;
   const status = req.body.status ?? existing.status;
   const now = nowIso();
-  db.prepare(
-    `UPDATE students SET name=?, class_id=?, class_name=?, status=?, updated_at=? WHERE id=?`,
-  ).run(name, classId, className, status, now, req.params.studentId);
-  const row = db
-    .prepare(`SELECT * FROM students WHERE id = ?`)
-    .get(req.params.studentId) as Record<string, unknown>;
-  res.json(rowStudent(row));
+  await sql(
+    `UPDATE students SET name=$1, class_id=$2, class_name=$3, status=$4, updated_at=$5 WHERE id=$6`,
+    [name, classId, className, status, now, req.params.studentId],
+  );
+  const rows = await sql(`SELECT * FROM students WHERE id = $1`, [
+    req.params.studentId,
+  ]);
+  res.json(rowStudent(rows[0]));
 });
 
-api.delete("/students/:studentId", (req, res) => {
-  const existing = db
-    .prepare(`SELECT * FROM students WHERE id = ?`)
-    .get(req.params.studentId) as Record<string, unknown> | undefined;
-  if (!existing) return res.status(404).json({ error: "Student not found" });
-  db.prepare(`UPDATE students SET status='inactive', updated_at=? WHERE id=?`).run(
+api.delete("/students/:studentId", async (req, res) => {
+  const existingRows = await sql(`SELECT * FROM students WHERE id = $1`, [
+    req.params.studentId,
+  ]);
+  if (!existingRows[0]) return res.status(404).json({ error: "Student not found" });
+  await sql(`UPDATE students SET status='inactive', updated_at=$1 WHERE id=$2`, [
     nowIso(),
     req.params.studentId,
-  );
+  ]);
   res.json({ studentId: req.params.studentId, status: "inactive" });
 });
 
 // —— Enrollment ——
-api.get("/students/:studentId/enrollment", (req, res) => {
-  const row = db
-    .prepare(`SELECT * FROM students WHERE id = ?`)
-    .get(req.params.studentId) as Record<string, unknown> | undefined;
+api.get("/students/:studentId/enrollment", async (req, res) => {
+  const rows = await sql(`SELECT * FROM students WHERE id = $1`, [
+    req.params.studentId,
+  ]);
+  const row = rows[0];
   if (!row) return res.status(404).json({ error: "Student not found" });
   res.json({
     studentId: row.id,
@@ -337,10 +342,11 @@ api.get("/students/:studentId/enrollment", (req, res) => {
   });
 });
 
-api.post("/students/:studentId/enrollment/face", (req, res) => {
-  const student = db
-    .prepare(`SELECT * FROM students WHERE id = ?`)
-    .get(req.params.studentId) as Record<string, unknown> | undefined;
+api.post("/students/:studentId/enrollment/face", async (req, res) => {
+  const studentRows = await sql(`SELECT * FROM students WHERE id = $1`, [
+    req.params.studentId,
+  ]);
+  const student = studentRows[0];
   if (!student) return res.status(404).json({ error: "Student not found" });
   if (student.face_enrolled && !req.body?.replace) {
     return res.status(409).json({ error: "Already enrolled; pass replace:true" });
@@ -349,28 +355,30 @@ api.post("/students/:studentId/enrollment/face", (req, res) => {
     req.body?.deviceIds?.length > 0
       ? req.body.deviceIds
       : (
-          db.prepare(`SELECT id FROM devices WHERE status != 'disabled'`).all() as {
-            id: string;
-          }[]
+          await sql<{ id: string }>(
+            `SELECT id FROM devices WHERE status != 'disabled'`,
+          )
         ).map((d) => d.id);
 
-  const deviceResults = deviceIds.map((deviceId) => {
-    const result = connector.enrollFace(
+  const deviceResults = [];
+  for (const deviceId of deviceIds) {
+    const result = await connector.enrollFace(
       deviceId,
       String(student.id),
       String(student.name),
     );
-    return {
+    deviceResults.push({
       deviceId,
       status: "enrolled",
       employeeNumber: student.id,
       connector: result,
-    };
-  });
+    });
+  }
 
-  db.prepare(
-    `UPDATE students SET face_enrolled=1, updated_at=? WHERE id=?`,
-  ).run(nowIso(), student.id);
+  await sql(`UPDATE students SET face_enrolled=1, updated_at=$1 WHERE id=$2`, [
+    nowIso(),
+    student.id,
+  ]);
 
   res.status(201).json({
     studentId: student.id,
@@ -379,27 +387,30 @@ api.post("/students/:studentId/enrollment/face", (req, res) => {
   });
 });
 
-api.delete("/students/:studentId/enrollment/face", (req, res) => {
-  const student = db
-    .prepare(`SELECT * FROM students WHERE id = ?`)
-    .get(req.params.studentId) as Record<string, unknown> | undefined;
+api.delete("/students/:studentId/enrollment/face", async (req, res) => {
+  const studentRows = await sql(`SELECT * FROM students WHERE id = $1`, [
+    req.params.studentId,
+  ]);
+  const student = studentRows[0];
   if (!student) return res.status(404).json({ error: "Student not found" });
-  const devices = db
-    .prepare(`SELECT id FROM devices WHERE status != 'disabled'`)
-    .all() as { id: string }[];
+  const devices = await sql<{ id: string }>(
+    `SELECT id FROM devices WHERE status != 'disabled'`,
+  );
   for (const d of devices) {
-    connector.deleteFace(d.id, String(student.id));
+    await connector.deleteFace(d.id, String(student.id));
   }
-  db.prepare(
-    `UPDATE students SET face_enrolled=0, updated_at=? WHERE id=?`,
-  ).run(nowIso(), student.id);
+  await sql(`UPDATE students SET face_enrolled=0, updated_at=$1 WHERE id=$2`, [
+    nowIso(),
+    student.id,
+  ]);
   res.json({ studentId: student.id, modality: "face", status: "revoked" });
 });
 
-api.post("/students/:studentId/enrollment/passcode", (req, res) => {
-  const student = db
-    .prepare(`SELECT * FROM students WHERE id = ?`)
-    .get(req.params.studentId) as Record<string, unknown> | undefined;
+api.post("/students/:studentId/enrollment/passcode", async (req, res) => {
+  const studentRows = await sql(`SELECT * FROM students WHERE id = $1`, [
+    req.params.studentId,
+  ]);
+  const student = studentRows[0];
   if (!student) return res.status(404).json({ error: "Student not found" });
 
   const passcode =
@@ -411,24 +422,26 @@ api.post("/students/:studentId/enrollment/passcode", (req, res) => {
     req.body?.deviceIds?.length > 0
       ? req.body.deviceIds
       : (
-          db.prepare(`SELECT id FROM devices WHERE status != 'disabled'`).all() as {
-            id: string;
-          }[]
+          await sql<{ id: string }>(
+            `SELECT id FROM devices WHERE status != 'disabled'`,
+          )
         ).map((d) => d.id);
 
-  const deviceResults = deviceIds.map((deviceId) => {
-    const result = connector.syncPasscode(
+  const deviceResults = [];
+  for (const deviceId of deviceIds) {
+    const result = await connector.syncPasscode(
       deviceId,
       String(student.id),
       String(student.name),
       passcode,
     );
-    return { deviceId, status: "synced", userType: 404, connector: result };
-  });
+    deviceResults.push({ deviceId, status: "synced", userType: 404, connector: result });
+  }
 
-  db.prepare(
-    `UPDATE students SET passcode_enrolled=1, passcode=?, updated_at=? WHERE id=?`,
-  ).run(passcode, nowIso(), student.id);
+  await sql(
+    `UPDATE students SET passcode_enrolled=1, passcode=$1, updated_at=$2 WHERE id=$3`,
+    [passcode, nowIso(), student.id],
+  );
 
   res.status(201).json({
     studentId: student.id,
@@ -438,20 +451,22 @@ api.post("/students/:studentId/enrollment/passcode", (req, res) => {
   });
 });
 
-api.delete("/students/:studentId/enrollment/passcode", (req, res) => {
-  const student = db
-    .prepare(`SELECT * FROM students WHERE id = ?`)
-    .get(req.params.studentId) as Record<string, unknown> | undefined;
+api.delete("/students/:studentId/enrollment/passcode", async (req, res) => {
+  const studentRows = await sql(`SELECT * FROM students WHERE id = $1`, [
+    req.params.studentId,
+  ]);
+  const student = studentRows[0];
   if (!student) return res.status(404).json({ error: "Student not found" });
-  const devices = db
-    .prepare(`SELECT id FROM devices WHERE status != 'disabled'`)
-    .all() as { id: string }[];
+  const devices = await sql<{ id: string }>(
+    `SELECT id FROM devices WHERE status != 'disabled'`,
+  );
   for (const d of devices) {
-    connector.revokePasscode(d.id, String(student.id));
+    await connector.revokePasscode(d.id, String(student.id));
   }
-  db.prepare(
-    `UPDATE students SET passcode_enrolled=0, passcode=NULL, updated_at=? WHERE id=?`,
-  ).run(nowIso(), student.id);
+  await sql(
+    `UPDATE students SET passcode_enrolled=0, passcode=NULL, updated_at=$1 WHERE id=$2`,
+    [nowIso(), student.id],
+  );
   res.json({ studentId: student.id, modality: "passcode", status: "revoked" });
 });
 
@@ -462,84 +477,89 @@ api.post("/students/:studentId/enrollment/fingerprint", (_req, res) => {
 });
 
 // —— Sessions ——
-api.get("/attendance/sessions", (_req, res) => {
-  const rows = db
-    .prepare(`SELECT * FROM attendance_sessions ORDER BY opened_at DESC`)
-    .all() as Record<string, unknown>[];
+api.get("/attendance/sessions", async (_req, res) => {
+  const rows = await sql(
+    `SELECT * FROM attendance_sessions ORDER BY opened_at DESC`,
+  );
   res.json({ sessions: rows.map(rowSession) });
 });
 
-api.post("/attendance/sessions", (req, res) => {
+api.post("/attendance/sessions", async (req, res) => {
   const { title, classId, className, siteId, deviceId } = req.body ?? {};
   if (!title) return res.status(400).json({ error: "title is required" });
   const id = `ses_${nanoid(10)}`;
   const now = nowIso();
-  db.prepare(
+  await sql(
     `INSERT INTO attendance_sessions (id, title, class_id, class_name, site_id, device_id, status, opened_at, closed_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'open', ?, NULL)`,
-  ).run(
-    id,
-    title,
-    classId ?? null,
-    className ?? null,
-    siteId ?? null,
-    deviceId ?? null,
-    now,
+     VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, NULL)`,
+    [
+      id,
+      title,
+      classId ?? null,
+      className ?? null,
+      siteId ?? null,
+      deviceId ?? null,
+      now,
+    ],
   );
-  const row = db
-    .prepare(`SELECT * FROM attendance_sessions WHERE id = ?`)
-    .get(id) as Record<string, unknown>;
-  res.status(201).json(rowSession(row));
+  const rows = await sql(`SELECT * FROM attendance_sessions WHERE id = $1`, [id]);
+  res.status(201).json(rowSession(rows[0]));
 });
 
-api.post("/attendance/sessions/:sessionId/close", (req, res) => {
-  const row = db
-    .prepare(`SELECT * FROM attendance_sessions WHERE id = ?`)
-    .get(req.params.sessionId) as Record<string, unknown> | undefined;
+api.post("/attendance/sessions/:sessionId/close", async (req, res) => {
+  const rows = await sql(`SELECT * FROM attendance_sessions WHERE id = $1`, [
+    req.params.sessionId,
+  ]);
+  const row = rows[0];
   if (!row) return res.status(404).json({ error: "Session not found" });
   const now = nowIso();
-  db.prepare(
-    `UPDATE attendance_sessions SET status='closed', closed_at=? WHERE id=?`,
-  ).run(now, row.id);
-  const updated = db
-    .prepare(`SELECT * FROM attendance_sessions WHERE id = ?`)
-    .get(row.id) as Record<string, unknown>;
-  res.json(rowSession(updated));
+  await sql(
+    `UPDATE attendance_sessions SET status='closed', closed_at=$1 WHERE id=$2`,
+    [now, row.id],
+  );
+  const updated = await sql(`SELECT * FROM attendance_sessions WHERE id = $1`, [
+    row.id,
+  ]);
+  res.json(rowSession(updated[0]));
 });
 
-api.get("/classes/:classId/attendance", (req, res) => {
+api.get("/classes/:classId/attendance", async (req, res) => {
   const classId = req.params.classId;
-  const session =
-    (req.query.sessionId
-      ? (db
-          .prepare(`SELECT * FROM attendance_sessions WHERE id = ?`)
-          .get(String(req.query.sessionId)) as Record<string, unknown> | undefined)
-      : findOpenSession()) ?? null;
+  let session: Record<string, unknown> | undefined;
+  if (req.query.sessionId) {
+    const sessionRows = await sql(
+      `SELECT * FROM attendance_sessions WHERE id = $1`,
+      [String(req.query.sessionId)],
+    );
+    session = sessionRows[0];
+  } else {
+    session = await findOpenSession();
+  }
 
-  const students = db
-    .prepare(
-      `SELECT * FROM students WHERE class_id = ? AND status = 'active' ORDER BY name`,
-    )
-    .all(classId) as Record<string, unknown>[];
+  const students = await sql(
+    `SELECT * FROM students WHERE class_id = $1 AND status = 'active' ORDER BY name`,
+    [classId],
+  );
 
-  const roster = students.map((s) => {
-    let punch = null;
+  const roster = [];
+  for (const s of students) {
+    let punch: Record<string, unknown> | undefined;
     if (session) {
-      punch = db
-        .prepare(
-          `SELECT * FROM punches WHERE student_id = ? AND session_id = ? AND status != 'voided'
-           ORDER BY recognized_at DESC LIMIT 1`,
-        )
-        .get(s.id, session.id) as Record<string, unknown> | undefined;
+      const punchRows = await sql(
+        `SELECT * FROM punches WHERE student_id = $1 AND session_id = $2 AND status != 'voided'
+         ORDER BY recognized_at DESC LIMIT 1`,
+        [s.id, session.id],
+      );
+      punch = punchRows[0];
     }
-    return {
+    roster.push({
       studentId: s.id,
       name: s.name,
       punchStatus: punch ? punch.status : "absent",
       modality: punch?.modality ?? null,
       recognizedAt: punch?.recognized_at ?? null,
-    };
-  });
+    });
+  }
 
   res.json({
     classId,
@@ -549,66 +569,51 @@ api.get("/classes/:classId/attendance", (req, res) => {
 });
 
 // —— Punches ——
-api.get("/attendance/punches", (req, res) => {
+api.get("/attendance/punches", async (req, res) => {
   const { studentId, deviceId, sessionId, modality, status, from, to } =
     req.query;
-  let sql = `
+  let query = `
     SELECT p.*, s.name as student_name, d.name as device_name
     FROM punches p
     LEFT JOIN students s ON s.id = p.student_id
     LEFT JOIN devices d ON d.id = p.device_id
     WHERE 1=1`;
   const params: unknown[] = [];
-  if (studentId) {
-    sql += ` AND p.student_id = ?`;
-    params.push(studentId);
-  }
-  if (deviceId) {
-    sql += ` AND p.device_id = ?`;
-    params.push(deviceId);
-  }
-  if (sessionId) {
-    sql += ` AND p.session_id = ?`;
-    params.push(sessionId);
-  }
-  if (modality) {
-    sql += ` AND p.modality = ?`;
-    params.push(modality);
-  }
+  const push = (clause: string, value: unknown) => {
+    params.push(value);
+    query += ` AND ${clause.replace("?", `$${params.length}`)}`;
+  };
+  if (studentId) push(`p.student_id = ?`, studentId);
+  if (deviceId) push(`p.device_id = ?`, deviceId);
+  if (sessionId) push(`p.session_id = ?`, sessionId);
+  if (modality) push(`p.modality = ?`, modality);
   if (status) {
-    sql += ` AND p.status = ?`;
-    params.push(status);
+    push(`p.status = ?`, status);
   } else {
-    sql += ` AND p.status != 'voided'`;
+    query += ` AND p.status != 'voided'`;
   }
-  if (from) {
-    sql += ` AND p.recognized_at >= ?`;
-    params.push(from);
-  }
-  if (to) {
-    sql += ` AND p.recognized_at <= ?`;
-    params.push(to);
-  }
-  sql += ` ORDER BY p.recognized_at DESC LIMIT 200`;
-  const rows = db.prepare(sql).all(...params) as Record<string, unknown>[];
+  if (from) push(`p.recognized_at >= ?`, from);
+  if (to) push(`p.recognized_at <= ?`, to);
+  query += ` ORDER BY p.recognized_at DESC LIMIT 200`;
+  const rows = await sql(query, params);
   res.json({ punches: rows.map(rowPunch) });
 });
 
-api.get("/attendance/punches/:punchId", (req, res) => {
-  const row = db
-    .prepare(
-      `SELECT p.*, s.name as student_name, d.name as device_name
-       FROM punches p
-       LEFT JOIN students s ON s.id = p.student_id
-       LEFT JOIN devices d ON d.id = p.device_id
-       WHERE p.id = ?`,
-    )
-    .get(req.params.punchId) as Record<string, unknown> | undefined;
+api.get("/attendance/punches/:punchId", async (req, res) => {
+  const rows = await sql(
+    `SELECT p.*, s.name as student_name, d.name as device_name
+     FROM punches p
+     LEFT JOIN students s ON s.id = p.student_id
+     LEFT JOIN devices d ON d.id = p.device_id
+     WHERE p.id = $1`,
+    [req.params.punchId],
+  );
+  const row = rows[0];
   if (!row) return res.status(404).json({ error: "Punch not found" });
   res.json(rowPunch(row));
 });
 
-api.post("/attendance/punches", (req, res) => {
+api.post("/attendance/punches", async (req, res) => {
   const { studentId, deviceId, modality, recognizedAt, sessionId } =
     req.body ?? {};
   if (!studentId || !deviceId || !modality) {
@@ -617,7 +622,7 @@ api.post("/attendance/punches", (req, res) => {
       .json({ error: "studentId, deviceId, and modality are required" });
   }
   const at = recognizedAt || nowIso();
-  const result = ingestPunch({
+  const result = await ingestPunch({
     deviceId,
     personId: studentId,
     time: at,
@@ -628,20 +633,22 @@ api.post("/attendance/punches", (req, res) => {
   res.status(result.created ? 201 : 200).json(result.punch);
 });
 
-api.post("/attendance/punches/:punchId/void", (req, res) => {
-  const row = db
-    .prepare(`SELECT * FROM punches WHERE id = ?`)
-    .get(req.params.punchId) as Record<string, unknown> | undefined;
+api.post("/attendance/punches/:punchId/void", async (req, res) => {
+  const rows = await sql(`SELECT * FROM punches WHERE id = $1`, [
+    req.params.punchId,
+  ]);
+  const row = rows[0];
   if (!row) return res.status(404).json({ error: "Punch not found" });
-  db.prepare(`UPDATE punches SET status='voided' WHERE id=?`).run(row.id);
+  await sql(`UPDATE punches SET status='voided' WHERE id=$1`, [row.id]);
   res.json({ punchId: row.id, status: "voided" });
 });
 
 // —— Webhook (device auth via stored deviceKey; no browser session) ——
-api.post("/webhooks/devices/:deviceId/recognition", (req, res) => {
-  const device = db
-    .prepare(`SELECT * FROM devices WHERE id = ?`)
-    .get(req.params.deviceId) as Record<string, unknown> | undefined;
+api.post("/webhooks/devices/:deviceId/recognition", async (req, res) => {
+  const deviceRows = await sql(`SELECT * FROM devices WHERE id = $1`, [
+    req.params.deviceId,
+  ]);
+  const device = deviceRows[0];
   if (!device) {
     return res.status(404).json({ error: "Unknown device" });
   }
@@ -661,7 +668,7 @@ api.post("/webhooks/devices/:deviceId/recognition", (req, res) => {
     return res.status(400).json({ error: "personId required" });
   }
 
-  const result = ingestPunch({
+  const result = await ingestPunch({
     deviceId: String(device.id),
     personId: String(personId),
     time: String(time),
@@ -681,19 +688,19 @@ api.post("/webhooks/devices/:deviceId/recognition", (req, res) => {
 });
 
 // —— Mock device simulator ——
-api.post("/simulator/recognize", (req, res) => {
+api.post("/simulator/recognize", async (req, res) => {
   const { deviceId, studentId, modality = "face", time } = req.body ?? {};
   if (!deviceId || !studentId) {
     return res.status(400).json({ error: "deviceId and studentId are required" });
   }
-  const device = db
-    .prepare(`SELECT * FROM devices WHERE id = ?`)
-    .get(deviceId) as Record<string, unknown> | undefined;
+  const deviceRows = await sql(`SELECT * FROM devices WHERE id = $1`, [deviceId]);
+  const device = deviceRows[0];
   if (!device) return res.status(404).json({ error: "Device not found" });
 
-  const student = db
-    .prepare(`SELECT * FROM students WHERE id = ?`)
-    .get(studentId) as Record<string, unknown> | undefined;
+  const studentRows = await sql(`SELECT * FROM students WHERE id = $1`, [
+    studentId,
+  ]);
+  const student = studentRows[0];
   if (!student) return res.status(404).json({ error: "Student not found" });
 
   const mod = normalizeModality(modality);
@@ -717,7 +724,7 @@ api.post("/simulator/recognize", (req, res) => {
   };
 
   // Simulate device POSTing to webhook
-  const result = ingestPunch({
+  const result = await ingestPunch({
     deviceId: String(device.id),
     personId: String(student.id),
     time: String(payload.time),
@@ -728,11 +735,12 @@ api.post("/simulator/recognize", (req, res) => {
     source: "simulator",
   });
 
-  db.prepare(`UPDATE devices SET last_seen_at=?, updated_at=? WHERE id=?`).run(
-    nowIso(),
-    nowIso(),
+  const now = nowIso();
+  await sql(`UPDATE devices SET last_seen_at=$1, updated_at=$2 WHERE id=$3`, [
+    now,
+    now,
     device.id,
-  );
+  ]);
 
   res.status(result.created ? 201 : 200).json({
     simulatedPayload: payload,
@@ -742,8 +750,8 @@ api.post("/simulator/recognize", (req, res) => {
   });
 });
 
-api.get("/simulator/connector-logs", (_req, res) => {
-  res.json({ logs: connector.recentConnectorLogs() });
+api.get("/simulator/connector-logs", async (_req, res) => {
+  res.json({ logs: await connector.recentConnectorLogs() });
 });
 
 type IngestInput = {
@@ -758,39 +766,42 @@ type IngestInput = {
   source: string;
 };
 
-function ingestPunch(input: IngestInput) {
+async function ingestPunch(input: IngestInput) {
   const modality = normalizeModality(input.type);
   const recognizedAt = (() => {
     const d = new Date(input.time);
     return Number.isNaN(d.getTime()) ? nowIso() : d.toISOString();
   })();
 
-  const student = db
-    .prepare(`SELECT * FROM students WHERE id = ?`)
-    .get(input.personId) as Record<string, unknown> | undefined;
+  const studentRows = await sql(`SELECT * FROM students WHERE id = $1`, [
+    input.personId,
+  ]);
+  const student = studentRows[0];
 
   const session = input.sessionIdOverride
-    ? (db
-        .prepare(`SELECT * FROM attendance_sessions WHERE id = ?`)
-        .get(input.sessionIdOverride) as Record<string, unknown> | undefined)
-    : findOpenSession(input.deviceId);
+    ? (
+        await sql(`SELECT * FROM attendance_sessions WHERE id = $1`, [
+          input.sessionIdOverride,
+        ])
+      )[0]
+    : await findOpenSession(input.deviceId);
 
   const dedupeKey = `${input.deviceId}:${input.personId}:${truncateTimeForDedupe(recognizedAt)}:${modality}`;
 
-  const existing = db
-    .prepare(`SELECT * FROM punches WHERE dedupe_key = ?`)
-    .get(dedupeKey) as Record<string, unknown> | undefined;
+  const existingRows = await sql(`SELECT * FROM punches WHERE dedupe_key = $1`, [
+    dedupeKey,
+  ]);
+  const existing = existingRows[0];
   if (existing) {
-    const joined = db
-      .prepare(
-        `SELECT p.*, s.name as student_name, d.name as device_name
-         FROM punches p
-         LEFT JOIN students s ON s.id = p.student_id
-         LEFT JOIN devices d ON d.id = p.device_id
-         WHERE p.id = ?`,
-      )
-      .get(existing.id) as Record<string, unknown>;
-    return { created: false, punch: rowPunch(joined) };
+    const joined = await sql(
+      `SELECT p.*, s.name as student_name, d.name as device_name
+       FROM punches p
+       LEFT JOIN students s ON s.id = p.student_id
+       LEFT JOIN devices d ON d.id = p.device_id
+       WHERE p.id = $1`,
+      [existing.id],
+    );
+    return { created: false, punch: rowPunch(joined[0]) };
   }
 
   let status = "accepted";
@@ -808,59 +819,58 @@ function ingestPunch(input: IngestInput) {
 
   // Repeat-scan window: same student+device within 90s
   if (student) {
-    const recent = db
-      .prepare(
-        `SELECT * FROM punches
-         WHERE student_id = ? AND device_id = ? AND status != 'voided'
-         ORDER BY recognized_at DESC LIMIT 1`,
-      )
-      .get(student.id, input.deviceId) as Record<string, unknown> | undefined;
+    const recentRows = await sql(
+      `SELECT * FROM punches
+       WHERE student_id = $1 AND device_id = $2 AND status != 'voided'
+       ORDER BY recognized_at DESC LIMIT 1`,
+      [student.id, input.deviceId],
+    );
+    const recent = recentRows[0];
     if (recent) {
       const delta =
         new Date(recognizedAt).getTime() -
         new Date(String(recent.recognized_at)).getTime();
       if (delta >= 0 && delta < 90_000) {
-        const joined = db
-          .prepare(
-            `SELECT p.*, s.name as student_name, d.name as device_name
-             FROM punches p
-             LEFT JOIN students s ON s.id = p.student_id
-             LEFT JOIN devices d ON d.id = p.device_id
-             WHERE p.id = ?`,
-          )
-          .get(recent.id) as Record<string, unknown>;
-        return { created: false, punch: rowPunch(joined) };
+        const joined = await sql(
+          `SELECT p.*, s.name as student_name, d.name as device_name
+           FROM punches p
+           LEFT JOIN students s ON s.id = p.student_id
+           LEFT JOIN devices d ON d.id = p.device_id
+           WHERE p.id = $1`,
+          [recent.id],
+        );
+        return { created: false, punch: rowPunch(joined[0]) };
       }
     }
   }
 
   const punchId = `pun_${nanoid(12)}`;
   const now = nowIso();
-  db.prepare(
+  await sql(
     `INSERT INTO punches (id, student_id, device_id, session_id, modality, recognized_at, status, dedupe_key, raw_payload, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    punchId,
-    input.personId,
-    input.deviceId,
-    session?.id ?? null,
-    modality,
-    recognizedAt,
-    status,
-    dedupeKey,
-    JSON.stringify({ ...((input.raw as object) || {}), source: input.source }),
-    now,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [
+      punchId,
+      input.personId,
+      input.deviceId,
+      session?.id ?? null,
+      modality,
+      recognizedAt,
+      status,
+      dedupeKey,
+      JSON.stringify({ ...((input.raw as object) || {}), source: input.source }),
+      now,
+    ],
   );
 
-  const joined = db
-    .prepare(
-      `SELECT p.*, s.name as student_name, d.name as device_name
-       FROM punches p
-       LEFT JOIN students s ON s.id = p.student_id
-       LEFT JOIN devices d ON d.id = p.device_id
-       WHERE p.id = ?`,
-    )
-    .get(punchId) as Record<string, unknown>;
+  const joined = await sql(
+    `SELECT p.*, s.name as student_name, d.name as device_name
+     FROM punches p
+     LEFT JOIN students s ON s.id = p.student_id
+     LEFT JOIN devices d ON d.id = p.device_id
+     WHERE p.id = $1`,
+    [punchId],
+  );
 
-  return { created: true, punch: rowPunch(joined) };
+  return { created: true, punch: rowPunch(joined[0]) };
 }
