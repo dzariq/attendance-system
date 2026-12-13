@@ -1,0 +1,181 @@
+const BASE = "/api/v1";
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    ...init,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export type Enrollment = { face: boolean; passcode: boolean };
+
+export type Student = {
+  id: string;
+  name: string;
+  classId: string | null;
+  className: string | null;
+  status: string;
+  enrollment: Enrollment;
+  hasPasscode: boolean;
+};
+
+export type Device = {
+  id: string;
+  name: string;
+  lanHost: string;
+  port: number;
+  siteId: string | null;
+  deviceKey: string | null;
+  status: string;
+  lastSeenAt: string | null;
+  syncState: string | null;
+};
+
+export type Punch = {
+  punchId: string;
+  studentId: string;
+  studentName?: string;
+  deviceId: string;
+  deviceName?: string;
+  sessionId: string | null;
+  modality: string;
+  recognizedAt: string;
+  status: string;
+  dedupeKey: string;
+};
+
+export type Session = {
+  id: string;
+  title: string;
+  classId: string | null;
+  className: string | null;
+  siteId: string | null;
+  deviceId: string | null;
+  status: string;
+  openedAt: string;
+  closedAt: string | null;
+};
+
+export const api = {
+  listStudents: () => request<{ students: Student[] }>("/students"),
+  createStudent: (body: {
+    id?: string;
+    name: string;
+    classId?: string;
+    className?: string;
+  }) =>
+    request<Student>("/students", { method: "POST", body: JSON.stringify(body) }),
+  updateStudent: (id: string, body: Partial<Student> & { status?: string }) =>
+    request<Student>(`/students/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deactivateStudent: (id: string) =>
+    request(`/students/${id}`, { method: "DELETE" }),
+  enrollFace: (id: string, replace = true) =>
+    request(`/students/${id}/enrollment/face`, {
+      method: "POST",
+      body: JSON.stringify({ replace }),
+    }),
+  revokeFace: (id: string) =>
+    request(`/students/${id}/enrollment/face`, { method: "DELETE" }),
+  issuePasscode: (id: string) =>
+    request<{ passcode: string }>(`/students/${id}/enrollment/passcode`, {
+      method: "POST",
+      body: JSON.stringify({ rotate: true }),
+    }),
+  revokePasscode: (id: string) =>
+    request(`/students/${id}/enrollment/passcode`, { method: "DELETE" }),
+
+  listDevices: () => request<{ devices: Device[] }>("/devices"),
+  createDevice: (body: {
+    name: string;
+    lanHost: string;
+    siteId?: string;
+    deviceKey?: string;
+  }) =>
+    request<Device>("/devices", { method: "POST", body: JSON.stringify(body) }),
+  bootstrapDevice: (id: string) =>
+    request(`/devices/${id}/bootstrap`, { method: "POST", body: "{}" }),
+  pushConfig: (id: string) =>
+    request(`/devices/${id}/config`, { method: "POST", body: "{}" }),
+  pingDevice: (id: string) =>
+    request(`/devices/${id}/ping`, { method: "POST", body: "{}" }),
+  disableDevice: (id: string) =>
+    request(`/devices/${id}`, { method: "DELETE" }),
+
+  listPunches: (qs: Record<string, string | undefined>) => {
+    const params = new URLSearchParams();
+    Object.entries(qs).forEach(([k, v]) => {
+      if (v) params.set(k, v);
+    });
+    const q = params.toString();
+    return request<{ punches: Punch[] }>(
+      `/attendance/punches${q ? `?${q}` : ""}`,
+    );
+  },
+  voidPunch: (id: string) =>
+    request(`/attendance/punches/${id}/void`, { method: "POST", body: "{}" }),
+
+  listSessions: () =>
+    request<{ sessions: Session[] }>("/attendance/sessions"),
+  openSession: (body: {
+    title: string;
+    classId?: string;
+    className?: string;
+    siteId?: string;
+    deviceId?: string;
+  }) =>
+    request<Session>("/attendance/sessions", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  closeSession: (id: string) =>
+    request(`/attendance/sessions/${id}/close`, {
+      method: "POST",
+      body: "{}",
+    }),
+
+  simulate: (body: {
+    deviceId: string;
+    studentId: string;
+    modality: "face" | "passcode";
+  }) =>
+    request<{
+      punch: Punch;
+      duplicate: boolean;
+      simulatedPayload: unknown;
+    }>("/simulator/recognize", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  connectorLogs: () =>
+    request<{
+      logs: {
+        id: number;
+        deviceId: string;
+        action: string;
+        detail: string;
+        createdAt: string;
+      }[];
+    }>("/simulator/connector-logs"),
+};
+
+export function formatTime(iso: string | null | undefined) {
+  if (!iso) return "—";
+  try {
+    return new Intl.DateTimeFormat("en-MY", {
+      timeZone: "Asia/Kuala_Lumpur",
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
