@@ -220,6 +220,17 @@ export default function Devices() {
                     <button
                       className="btn btn-ghost"
                       type="button"
+                      onClick={() =>
+                        run("Users pulled into Students.", () =>
+                          api.pullUsers(d.id),
+                        )
+                      }
+                    >
+                      Pull users
+                    </button>
+                    <button
+                      className="btn btn-ghost"
+                      type="button"
                       onClick={() => {
                         const next = window.prompt(
                           `API / web password for ${d.name}\n(must match device login at http://${d.lanHost}:${d.port}/)`,

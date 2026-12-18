@@ -133,6 +133,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body ?? {}),
     }),
+  pullUsers: (id: string, body?: { size?: number; maxPages?: number }) =>
+    request(`/devices/${id}/users/pull`, {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    }),
   disableDevice: (id: string) =>
     request(`/devices/${id}`, { method: "DELETE" }),
 

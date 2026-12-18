@@ -332,6 +332,102 @@ api.post("/devices/:deviceId/records/pull", async (req, res) => {
   });
 });
 
+api.post("/devices/:deviceId/users/pull", async (req, res) => {
+  const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [
+    req.params.deviceId,
+  ]);
+  const row = rows[0];
+  if (!row) return res.status(404).json({ error: "Device not found" });
+  const result = await connector.pullUsers(deviceTarget(row), {
+    pageSize: Number(req.body?.size ?? 50),
+    maxPages: Number(req.body?.maxPages ?? 40),
+  });
+  if (!result.ok || !result.users) {
+    const status = result.authFailed ? 401 : 502;
+    return res.status(status).json({ deviceId: row.id, ...result });
+  }
+
+  const students = [];
+  let created = 0;
+  let updated = 0;
+  for (const user of result.users) {
+    const now = nowIso();
+    const existing = await sql(`SELECT * FROM students WHERE id = $1`, [
+      user.userId,
+    ]);
+    if (!existing[0]) {
+      await sql(
+        `INSERT INTO students (id, name, class_id, class_name, status, face_enrolled, passcode_enrolled, passcode, created_at, updated_at)
+         VALUES ($1, $2, NULL, NULL, 'active', $3, $4, NULL, $5, $5)`,
+        [
+          user.userId,
+          user.name,
+          user.face ? 1 : 0,
+          user.passcode ? 1 : 0,
+          now,
+        ],
+      );
+      created += 1;
+      students.push({
+        userId: user.userId,
+        name: user.name,
+        created: true,
+        updated: false,
+        face: user.face,
+        passcode: user.passcode,
+      });
+      continue;
+    }
+
+    const nextName =
+      user.name && user.name !== user.userId
+        ? user.name
+        : String(existing[0].name || user.userId);
+    await sql(
+      `UPDATE students
+       SET name=$1, status='active', face_enrolled=$2, passcode_enrolled=$3, updated_at=$4
+       WHERE id=$5`,
+      [
+        nextName,
+        user.face ? 1 : 0,
+        user.passcode ? 1 : 0,
+        now,
+        user.userId,
+      ],
+    );
+    updated += 1;
+    students.push({
+      userId: user.userId,
+      name: nextName,
+      created: false,
+      updated: true,
+      face: user.face,
+      passcode: user.passcode,
+    });
+  }
+
+  const now = nowIso();
+  await sql(`UPDATE devices SET last_seen_at=$1, updated_at=$2 WHERE id=$3`, [
+    now,
+    now,
+    row.id,
+  ]);
+
+  res.json({
+    deviceId: row.id,
+    pulled: result.users.length,
+    created,
+    updated,
+    students,
+    ...result,
+    message:
+      result.message +
+      (created || updated
+        ? ` · ${created} created, ${updated} updated in Students`
+        : ""),
+  });
+});
+
 api.delete("/devices/:deviceId", async (req, res) => {
   const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [
     req.params.deviceId,

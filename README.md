@@ -90,6 +90,7 @@ curl -s http://192.168.0.250:8080/login -H 'content-type: application/json' \
 | Enroll face | `/insertUser` + `/insertKey` type `300` (`faceType: 0` + JPEG base64) |
 | Issue passcode | `/insertUser` + `/insertKey` type `400` (6 digits) |
 | Pull punches | `/getRecord` → attendance ingest |
+| Pull users | `/getUser` (+ `/getKey` for face/passcode flags) → Students upsert |
 
 ## Simulate a punch (no hardware)
 

@@ -585,6 +585,142 @@ export type DeviceRecord = {
   success: boolean;
 };
 
+export type DeviceUser = {
+  userId: string;
+  name: string;
+  face: boolean;
+  passcode: boolean;
+};
+
+function failureResult(
+  action: string,
+  err: unknown,
+): ConnectorResult {
+  const message = (err as Error).message;
+  const httpErr = err instanceof DeviceHttpError ? err : null;
+  const authFailed = httpErr?.status === 401;
+  const unreachable =
+    !authFailed &&
+    (!httpErr || /unreachable|timed out/i.test(message));
+  return {
+    ok: false,
+    stubbed: false,
+    action,
+    message,
+    unreachable,
+    authFailed: Boolean(authFailed),
+  };
+}
+
+/** Page through DejaOS `/getUser` (+ `/getKey` for enrollment flags). */
+export async function pullUsers(
+  target: DeviceTarget,
+  opts: { pageSize?: number; maxPages?: number } = {},
+): Promise<ConnectorResult & { users?: DeviceUser[] }> {
+  const action = "getUser";
+  const pageSize = Math.min(Math.max(opts.pageSize ?? 50, 1), 100);
+  const maxPages = Math.max(opts.maxPages ?? 40, 1);
+  try {
+    const byId = new Map<string, DeviceUser>();
+    let page = 0;
+    let totalPage = 1;
+    while (page < totalPage && page < maxPages) {
+      const envelope = await authedPost(target, "/getUser", {
+        page,
+        size: pageSize,
+      });
+      const payload = envelope.data as {
+        content?: Record<string, unknown>[];
+        totalPage?: number;
+      } | null;
+      const raw = Array.isArray(payload?.content) ? payload!.content! : [];
+      for (const r of raw) {
+        const userId = r.userId != null ? String(r.userId).trim() : "";
+        if (!userId) continue;
+        const nameRaw = r.name != null ? String(r.name).trim() : "";
+        byId.set(userId, {
+          userId,
+          name: nameRaw || userId,
+          face: false,
+          passcode: false,
+        });
+      }
+      const reported = Number(payload?.totalPage);
+      totalPage = Number.isFinite(reported) && reported > 0 ? reported : page + 1;
+      if (raw.length === 0) break;
+      if (raw.length < pageSize && !(Number.isFinite(reported) && reported > page + 1)) {
+        break;
+      }
+      page += 1;
+    }
+
+    // Best-effort voucher scan so Students enrollment badges match the device.
+    try {
+      let kPage = 0;
+      let kTotal = 1;
+      while (kPage < kTotal && kPage < maxPages) {
+        const kenvelope = await authedPost(target, "/getKey", {
+          page: kPage,
+          size: pageSize,
+        });
+        const kpayload = kenvelope.data as {
+          content?: { userId?: string; type?: string | number }[];
+          totalPage?: number;
+        } | null;
+        const kraw = Array.isArray(kpayload?.content) ? kpayload!.content! : [];
+        for (const k of kraw) {
+          const userId = k.userId != null ? String(k.userId).trim() : "";
+          if (!userId) continue;
+          const user =
+            byId.get(userId) ??
+            ({
+              userId,
+              name: userId,
+              face: false,
+              passcode: false,
+            } satisfies DeviceUser);
+          const t = String(k.type ?? "");
+          if (t === "300") user.face = true;
+          if (t === "400") user.passcode = true;
+          byId.set(userId, user);
+        }
+        const reported = Number(kpayload?.totalPage);
+        kTotal = Number.isFinite(reported) && reported > 0 ? reported : kPage + 1;
+        if (kraw.length === 0) break;
+        if (kraw.length < pageSize && !(Number.isFinite(reported) && reported > kPage + 1)) {
+          break;
+        }
+        kPage += 1;
+      }
+    } catch {
+      // Users still useful without voucher enrichment.
+    }
+
+    const users = [...byId.values()].sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+    await log(target.deviceId, action, {
+      count: users.length,
+      pageSize,
+    });
+    return {
+      ok: true,
+      stubbed: false,
+      action,
+      message: `Pulled ${users.length} user(s) from ${baseUrl(target)}`,
+      users,
+      data: { total: users.length },
+    };
+  } catch (err) {
+    const result = failureResult(action, err);
+    await log(target.deviceId, action, {
+      error: result.message,
+      authFailed: Boolean(result.authFailed),
+    });
+    return result;
+  }
+}
+
 export async function pullRecords(
   target: DeviceTarget,
   opts: { page?: number; size?: number; startTime?: number; endTime?: number } = {},
@@ -631,24 +767,12 @@ export async function pullRecords(
       data: { total: (payload as { total?: number } | null)?.total },
     };
   } catch (err) {
-    const message = (err as Error).message;
-    const httpErr = err instanceof DeviceHttpError ? err : null;
-    const authFailed = httpErr?.status === 401;
-    const unreachable =
-      !authFailed &&
-      (!httpErr || /unreachable|timed out/i.test(message));
+    const result = failureResult(action, err);
     await log(target.deviceId, action, {
-      error: message,
-      authFailed: Boolean(authFailed),
+      error: result.message,
+      authFailed: Boolean(result.authFailed),
     });
-    return {
-      ok: false,
-      stubbed: false,
-      action,
-      message,
-      unreachable,
-      authFailed: Boolean(authFailed),
-    };
+    return result;
   }
 }
 
