@@ -7,8 +7,8 @@ export default function Home() {
         <p className="hero-brand">GateMark</p>
         <h1>School gate attendance, face and passcode.</h1>
         <p>
-          Configure students, open sessions, and review punches from VF-style
-          terminals — without leaving the admin desk.
+          Configure students, open sessions, and review punches from VF105
+          terminals on the school LAN — without leaving the admin desk.
         </p>
         <div className="hero-cta">
           <Link className="btn btn-primary" to="/students">

@@ -22,12 +22,17 @@ function rowDevice(r: Record<string, unknown>) {
     port: r.port,
     siteId: r.site_id,
     hasDeviceKey: Boolean(r.device_key),
+    hasApiPassword: Boolean(r.api_password),
     status: r.status,
     lastSeenAt: r.last_seen_at,
     syncState: r.sync_state,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
+}
+
+function deviceTarget(row: Record<string, unknown>) {
+  return connector.targetFromRow(row);
 }
 
 function rowStudent(r: Record<string, unknown>) {
@@ -102,11 +107,14 @@ function truncateTimeForDedupe(isoOrRaw: string): string {
 
 function normalizeModality(type: string | undefined): string {
   if (!type) return "unknown";
-  const t = type.toLowerCase();
-  if (t === "face") return "face";
-  if (t === "passcode" || t === "password" || t === "pwd") return "passcode";
-  if (t.startsWith("qrcode")) return "qrcode";
-  if (t === "card") return "card";
+  const t = String(type).toLowerCase();
+  if (t === "face" || t === "300") return "face";
+  if (t === "passcode" || t === "password" || t === "pwd" || t === "400" || t === "pin")
+    return "passcode";
+  if (t.startsWith("qrcode") || t === "qr") return "qrcode";
+  if (t === "card" || t === "200" || t === "201" || t === "202" || t === "nfc")
+    return "card";
+  if (t === "500" || t === "fingerprint") return "fingerprint";
   return t;
 }
 
@@ -138,16 +146,32 @@ api.get("/devices/:deviceId", async (req, res) => {
 });
 
 api.post("/devices", async (req, res) => {
-  const { name, lanHost, port = 8060, siteId, deviceKey } = req.body ?? {};
+  const {
+    name,
+    lanHost,
+    port = 8080,
+    siteId,
+    deviceKey,
+    apiPassword = "password",
+  } = req.body ?? {};
   if (!name || !lanHost) {
     return res.status(400).json({ error: "name and lanHost are required" });
   }
   const id = req.body.id || `dev_${nanoid(8)}`;
   const now = nowIso();
   await sql(
-    `INSERT INTO devices (id, name, lan_host, port, site_id, device_key, status, last_seen_at, sync_state, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, 'registered', NULL, 'idle', $7, $7)`,
-    [id, name, lanHost, port, siteId ?? null, deviceKey ?? null, now],
+    `INSERT INTO devices (id, name, lan_host, port, site_id, device_key, api_password, status, last_seen_at, sync_state, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'registered', NULL, 'idle', $8, $8)`,
+    [
+      id,
+      name,
+      lanHost,
+      port,
+      siteId ?? null,
+      deviceKey ?? null,
+      apiPassword ?? null,
+      now,
+    ],
   );
   const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [id]);
   res.status(201).json(rowDevice(rows[0]));
@@ -165,10 +189,14 @@ api.patch("/devices/:deviceId", async (req, res) => {
   const siteId = req.body.siteId !== undefined ? req.body.siteId : existing.site_id;
   const deviceKey =
     req.body.deviceKey !== undefined ? req.body.deviceKey : existing.device_key;
+  const apiPassword =
+    req.body.apiPassword !== undefined
+      ? req.body.apiPassword
+      : existing.api_password;
   const now = nowIso();
   await sql(
-    `UPDATE devices SET name=$1, lan_host=$2, port=$3, site_id=$4, device_key=$5, updated_at=$6 WHERE id=$7`,
-    [name, lanHost, port, siteId, deviceKey, now, req.params.deviceId],
+    `UPDATE devices SET name=$1, lan_host=$2, port=$3, site_id=$4, device_key=$5, api_password=$6, updated_at=$7 WHERE id=$8`,
+    [name, lanHost, port, siteId, deviceKey, apiPassword, now, req.params.deviceId],
   );
   const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [
     req.params.deviceId,
@@ -182,15 +210,16 @@ api.post("/devices/:deviceId/bootstrap", async (req, res) => {
   ]);
   const row = rows[0];
   if (!row) return res.status(404).json({ error: "Device not found" });
-  const result = await connector.bootstrapDevice(
-    String(row.id),
-    String(row.lan_host),
-  );
-  await sql(`UPDATE devices SET status='bootstrapped', updated_at=$1 WHERE id=$2`, [
-    nowIso(),
-    row.id,
-  ]);
-  res.json({ deviceId: row.id, ...result });
+  const result = await connector.bootstrapDevice(deviceTarget(row));
+  if (result.ok) {
+    const sn = (result.data as { sn?: string } | undefined)?.sn;
+    await sql(
+      `UPDATE devices SET status='bootstrapped', device_key=COALESCE(NULLIF(device_key,''), $1), updated_at=$2 WHERE id=$3`,
+      [sn || row.device_key, nowIso(), row.id],
+    );
+  }
+  const status = result.ok ? 200 : 502;
+  res.status(status).json({ deviceId: row.id, ...result });
 });
 
 api.post("/devices/:deviceId/config", async (req, res) => {
@@ -203,16 +232,14 @@ api.post("/devices/:deviceId/config", async (req, res) => {
     req.body.callbackBase ||
     `${req.protocol}://${req.get("host")}`;
   const httpAddr = `${base}/api/v1/webhooks/devices/${row.id}/recognition`;
-  const result = await connector.pushConfig(
-    String(row.id),
-    String(row.lan_host),
-    httpAddr,
-  );
-  await sql(
-    `UPDATE devices SET sync_state='config_pushed', updated_at=$1 WHERE id=$2`,
-    [nowIso(), row.id],
-  );
-  res.json({ deviceId: row.id, httpAddr, ...result });
+  const result = await connector.pushConfig(deviceTarget(row), httpAddr);
+  if (result.ok) {
+    await sql(
+      `UPDATE devices SET sync_state='config_pushed', updated_at=$1 WHERE id=$2`,
+      [nowIso(), row.id],
+    );
+  }
+  res.status(result.ok ? 200 : 502).json({ deviceId: row.id, httpAddr, ...result });
 });
 
 api.post("/devices/:deviceId/ping", async (req, res) => {
@@ -221,14 +248,84 @@ api.post("/devices/:deviceId/ping", async (req, res) => {
   ]);
   const row = rows[0];
   if (!row) return res.status(404).json({ error: "Device not found" });
-  const result = await connector.pingDevice(String(row.id), String(row.lan_host));
+  const result = await connector.pingDevice(deviceTarget(row));
+  const now = nowIso();
+  if (result.ok) {
+    await sql(`UPDATE devices SET last_seen_at=$1, updated_at=$2 WHERE id=$3`, [
+      now,
+      now,
+      row.id,
+    ]);
+  }
+  res.status(result.ok ? 200 : 502).json({
+    deviceId: row.id,
+    lastSeenAt: result.ok ? now : row.last_seen_at,
+    ...result,
+  });
+});
+
+api.post("/devices/:deviceId/records/pull", async (req, res) => {
+  const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [
+    req.params.deviceId,
+  ]);
+  const row = rows[0];
+  if (!row) return res.status(404).json({ error: "Device not found" });
+  const result = await connector.pullRecords(deviceTarget(row), {
+    page: Number(req.body?.page ?? 0),
+    size: Number(req.body?.size ?? 50),
+    startTime:
+      req.body?.startTime != null ? Number(req.body.startTime) : undefined,
+    endTime: req.body?.endTime != null ? Number(req.body.endTime) : undefined,
+  });
+  if (!result.ok || !result.records) {
+    return res.status(502).json({ deviceId: row.id, ...result });
+  }
+
+  const punches = [];
+  for (const record of result.records) {
+    if (!record.success || !record.userId) continue;
+    const known = await sql(`SELECT id FROM students WHERE id = $1`, [
+      record.userId,
+    ]);
+    if (!known[0]) {
+      punches.push({
+        recordId: record.id,
+        created: false,
+        skipped: "unknown_student",
+        userId: record.userId,
+      });
+      continue;
+    }
+    const ingested = await ingestPunch({
+      deviceId: String(row.id),
+      personId: record.userId,
+      time: record.recognizedAt,
+      type: record.modality,
+      deviceKey: String(row.device_key || ""),
+      raw: record,
+      source: "records_pull",
+    });
+    punches.push({
+      recordId: record.id,
+      created: ingested.created,
+      punch: ingested.punch,
+    });
+  }
+
   const now = nowIso();
   await sql(`UPDATE devices SET last_seen_at=$1, updated_at=$2 WHERE id=$3`, [
     now,
     now,
     row.id,
   ]);
-  res.json({ deviceId: row.id, lastSeenAt: now, ...result });
+
+  res.json({
+    deviceId: row.id,
+    pulled: result.records.length,
+    ingested: punches.length,
+    punches,
+    ...result,
+  });
 });
 
 api.delete("/devices/:deviceId", async (req, res) => {
@@ -351,36 +448,36 @@ api.post("/students/:studentId/enrollment/face", async (req, res) => {
   if (student.face_enrolled && !req.body?.replace) {
     return res.status(409).json({ error: "Already enrolled; pass replace:true" });
   }
-  const deviceIds: string[] =
-    req.body?.deviceIds?.length > 0
-      ? req.body.deviceIds
-      : (
-          await sql<{ id: string }>(
-            `SELECT id FROM devices WHERE status != 'disabled'`,
-          )
-        ).map((d) => d.id);
+  const photoBase64 =
+    typeof req.body?.photoBase64 === "string" ? req.body.photoBase64 : undefined;
+  const devices = await loadActiveDevices(req.body?.deviceIds);
 
   const deviceResults = [];
-  for (const deviceId of deviceIds) {
+  let anyOk = false;
+  for (const device of devices) {
     const result = await connector.enrollFace(
-      deviceId,
+      deviceTarget(device),
       String(student.id),
       String(student.name),
+      photoBase64,
     );
+    if (result.ok) anyOk = true;
     deviceResults.push({
-      deviceId,
-      status: "enrolled",
+      deviceId: device.id,
+      status: result.ok ? "enrolled" : "failed",
       employeeNumber: student.id,
       connector: result,
     });
   }
 
-  await sql(`UPDATE students SET face_enrolled=1, updated_at=$1 WHERE id=$2`, [
-    nowIso(),
-    student.id,
-  ]);
+  if (anyOk) {
+    await sql(`UPDATE students SET face_enrolled=1, updated_at=$1 WHERE id=$2`, [
+      nowIso(),
+      student.id,
+    ]);
+  }
 
-  res.status(201).json({
+  res.status(anyOk ? 201 : 502).json({
     studentId: student.id,
     modality: "face",
     deviceResults,
@@ -393,11 +490,9 @@ api.delete("/students/:studentId/enrollment/face", async (req, res) => {
   ]);
   const student = studentRows[0];
   if (!student) return res.status(404).json({ error: "Student not found" });
-  const devices = await sql<{ id: string }>(
-    `SELECT id FROM devices WHERE status != 'disabled'`,
-  );
+  const devices = await loadActiveDevices();
   for (const d of devices) {
-    await connector.deleteFace(d.id, String(student.id));
+    await connector.deleteFace(deviceTarget(d), String(student.id));
   }
   await sql(`UPDATE students SET face_enrolled=0, updated_at=$1 WHERE id=$2`, [
     nowIso(),
@@ -418,35 +513,37 @@ api.post("/students/:studentId/enrollment/passcode", async (req, res) => {
       ? req.body.passcode
       : String(randomInt(100000, 1000000));
 
-  const deviceIds: string[] =
-    req.body?.deviceIds?.length > 0
-      ? req.body.deviceIds
-      : (
-          await sql<{ id: string }>(
-            `SELECT id FROM devices WHERE status != 'disabled'`,
-          )
-        ).map((d) => d.id);
+  const devices = await loadActiveDevices(req.body?.deviceIds);
 
   const deviceResults = [];
-  for (const deviceId of deviceIds) {
+  let anyOk = false;
+  for (const device of devices) {
     const result = await connector.syncPasscode(
-      deviceId,
+      deviceTarget(device),
       String(student.id),
       String(student.name),
       passcode,
     );
-    deviceResults.push({ deviceId, status: "synced", userType: 404, connector: result });
+    if (result.ok) anyOk = true;
+    deviceResults.push({
+      deviceId: device.id,
+      status: result.ok ? "synced" : "failed",
+      userType: 400,
+      connector: result,
+    });
   }
 
-  await sql(
-    `UPDATE students SET passcode_enrolled=1, passcode=$1, updated_at=$2 WHERE id=$3`,
-    [passcode, nowIso(), student.id],
-  );
+  if (anyOk) {
+    await sql(
+      `UPDATE students SET passcode_enrolled=1, passcode=$1, updated_at=$2 WHERE id=$3`,
+      [passcode, nowIso(), student.id],
+    );
+  }
 
-  res.status(201).json({
+  res.status(anyOk ? 201 : 502).json({
     studentId: student.id,
     modality: "passcode",
-    passcode,
+    passcode: anyOk ? passcode : undefined,
     deviceResults,
   });
 });
@@ -457,11 +554,9 @@ api.delete("/students/:studentId/enrollment/passcode", async (req, res) => {
   ]);
   const student = studentRows[0];
   if (!student) return res.status(404).json({ error: "Student not found" });
-  const devices = await sql<{ id: string }>(
-    `SELECT id FROM devices WHERE status != 'disabled'`,
-  );
+  const devices = await loadActiveDevices();
   for (const d of devices) {
-    await connector.revokePasscode(d.id, String(student.id));
+    await connector.revokePasscode(deviceTarget(d), String(student.id));
   }
   await sql(
     `UPDATE students SET passcode_enrolled=0, passcode=NULL, updated_at=$1 WHERE id=$2`,
@@ -469,6 +564,20 @@ api.delete("/students/:studentId/enrollment/passcode", async (req, res) => {
   );
   res.json({ studentId: student.id, modality: "passcode", status: "revoked" });
 });
+
+async function loadActiveDevices(deviceIds?: string[]) {
+  if (deviceIds && deviceIds.length > 0) {
+    const rows: Record<string, unknown>[] = [];
+    for (const id of deviceIds) {
+      const found = await sql(`SELECT * FROM devices WHERE id = $1 AND status != 'disabled'`, [
+        id,
+      ]);
+      if (found[0]) rows.push(found[0]);
+    }
+    return rows;
+  }
+  return sql(`SELECT * FROM devices WHERE status != 'disabled'`);
+}
 
 api.post("/students/:studentId/enrollment/fingerprint", (_req, res) => {
   res.status(501).json({
@@ -644,6 +753,7 @@ api.post("/attendance/punches/:punchId/void", async (req, res) => {
 });
 
 // —— Webhook (device auth via stored deviceKey; no browser session) ——
+// Accepts wiki-shaped single events OR DejaOS MQTT-bridged access batches.
 api.post("/webhooks/devices/:deviceId/recognition", async (req, res) => {
   const deviceRows = await sql(`SELECT * FROM devices WHERE id = $1`, [
     req.params.deviceId,
@@ -655,12 +765,57 @@ api.post("/webhooks/devices/:deviceId/recognition", async (req, res) => {
 
   const body = req.body ?? {};
   const expectedKey = String(device.device_key || "");
-  const providedKey = String(body.deviceKey || req.get("x-device-key") || "");
+  const providedKey = String(
+    body.deviceKey || body.sn || req.get("x-device-key") || "",
+  );
   if (!expectedKey || !providedKey || !secretsEqual(expectedKey, providedKey)) {
     return res.status(401).json({ error: "invalid device credentials" });
   }
 
-  const personId = body.personId || body.employeeNumber;
+  // DejaOS MQTT access_device/v2/event/access style (optionally bridged to HTTP):
+  // { sn, type: "access", records: [{ userId, type, result, timeStamp, ... }] }
+  // or mqttReply payload with data: [records]
+  const batchRecords: Record<string, unknown>[] = Array.isArray(body.records)
+    ? body.records
+    : Array.isArray(body.data)
+      ? body.data
+      : [];
+
+  if (batchRecords.length > 0 || body.type === "access") {
+    const punches = [];
+    for (const record of batchRecords) {
+      if (record.result != null && Number(record.result) !== 0) continue;
+      const personId = record.userId || record.personId;
+      if (!personId) continue;
+      const ts = Number(record.timeStamp ?? record.time);
+      const time = Number.isFinite(ts)
+        ? new Date(String(ts).length > 12 ? ts : ts * 1000).toISOString()
+        : String(record.time || nowIso());
+      const ingested = await ingestPunch({
+        deviceId: String(device.id),
+        personId: String(personId),
+        time,
+        type: String(record.type || "face"),
+        deviceKey: providedKey,
+        ip: body.ip,
+        raw: record,
+        source: "webhook_dejaos",
+      });
+      punches.push({
+        punchId: ingested.punch.punchId,
+        status: ingested.punch.status,
+        duplicate: !ingested.created,
+      });
+    }
+    return res.status(200).json({
+      acknowledged: true,
+      code: 0,
+      ingested: punches.length,
+      punches,
+    });
+  }
+
+  const personId = body.personId || body.employeeNumber || body.userId;
   const time = body.time || nowIso();
   const type = body.type || "face";
 

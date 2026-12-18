@@ -21,30 +21,43 @@ export async function seedIfEmpty() {
 
   const now = nowIso();
 
+  // Physical VF105 running DejaOS access sample on :8080 (NOT wiki Vbar :8060).
+  // Cloud agents cannot reach 192.168.0.250 — smoke-test from Mac on the LAN.
   const devices = [
     {
-      id: "dev_gate_a",
-      name: "Main Gate A",
-      lan_host: "192.168.1.50",
-      port: 8060,
-      site_id: "campus-north",
-      device_key: sampleDeviceKey("gate_a"),
+      id: "dev_vf105_gate",
+      name: "VF105 Gate (LAN)",
+      lan_host: "192.168.0.250",
+      port: 8080,
+      site_id: "campus-lan",
+      device_key: sampleDeviceKey("vf105"),
+      api_password: "password",
     },
     {
-      id: "dev_hall_b",
-      name: "Hall B Entrance",
-      lan_host: "192.168.1.61",
-      port: 8060,
+      id: "dev_sim_hall",
+      name: "Simulator Hall B",
+      lan_host: "127.0.0.1",
+      port: 8080,
       site_id: "block-b",
       device_key: sampleDeviceKey("hall_b"),
+      api_password: "password",
     },
   ];
 
   for (const d of devices) {
     await sql(
-      `INSERT INTO devices (id, name, lan_host, port, site_id, device_key, status, last_seen_at, sync_state, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, 'registered', $7, 'idle', $7, $7)`,
-      [d.id, d.name, d.lan_host, d.port, d.site_id, d.device_key, now],
+      `INSERT INTO devices (id, name, lan_host, port, site_id, device_key, api_password, status, last_seen_at, sync_state, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'registered', $8, 'idle', $8, $8)`,
+      [
+        d.id,
+        d.name,
+        d.lan_host,
+        d.port,
+        d.site_id,
+        d.device_key,
+        d.api_password,
+        now,
+      ],
     );
   }
 
@@ -122,15 +135,15 @@ export async function seedIfEmpty() {
       "Morning gate check-in",
       null,
       "All forms",
-      "campus-north",
-      "dev_gate_a",
+      "campus-lan",
+      "dev_vf105_gate",
       now,
     ],
   );
 
   return {
     seeded: true,
-    message: `Seeded ${devices.length} devices, ${students.length} students, 1 open session (${sessionId}). Sample passcodes and device keys are generated at seed time and are not printed.`,
+    message: `Seeded ${devices.length} devices (incl. VF105 @ 192.168.0.250:8080), ${students.length} students, 1 open session (${sessionId}).`,
   };
 }
 

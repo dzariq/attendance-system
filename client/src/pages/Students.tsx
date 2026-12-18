@@ -39,6 +39,26 @@ export default function Students() {
     }
   }
 
+  function pickJpegBase64(): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "image/jpeg,image/jpg,image/png";
+      input.onchange = () => {
+        const file = input.files?.[0];
+        if (!file) {
+          reject(new Error("No photo selected"));
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Failed to read photo"));
+        reader.readAsDataURL(file);
+      };
+      input.click();
+    });
+  }
+
   async function run(
     label: string,
     fn: () => Promise<unknown>,
@@ -168,9 +188,10 @@ export default function Students() {
                         className="btn btn-ghost"
                         type="button"
                         onClick={() =>
-                          run("Face enrolled (stubbed to devices).", () =>
-                            api.enrollFace(s.id),
-                          )
+                          run("Face enrolled on device(s).", async () => {
+                            const photoBase64 = await pickJpegBase64();
+                            return api.enrollFace(s.id, true, photoBase64);
+                          })
                         }
                       >
                         Enroll face

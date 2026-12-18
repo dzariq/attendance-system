@@ -31,6 +31,7 @@ export type Device = {
   port: number;
   siteId: string | null;
   hasDeviceKey?: boolean;
+  hasApiPassword?: boolean;
   status: string;
   lastSeenAt: string | null;
   syncState: string | null;
@@ -77,10 +78,10 @@ export const api = {
     }),
   deactivateStudent: (id: string) =>
     request(`/students/${id}`, { method: "DELETE" }),
-  enrollFace: (id: string, replace = true) =>
+  enrollFace: (id: string, replace = true, photoBase64?: string) =>
     request(`/students/${id}/enrollment/face`, {
       method: "POST",
-      body: JSON.stringify({ replace }),
+      body: JSON.stringify({ replace, photoBase64 }),
     }),
   revokeFace: (id: string) =>
     request(`/students/${id}/enrollment/face`, { method: "DELETE" }),
@@ -96,8 +97,10 @@ export const api = {
   createDevice: (body: {
     name: string;
     lanHost: string;
+    port?: number;
     siteId?: string;
     deviceKey?: string;
+    apiPassword?: string;
   }) =>
     request<Device>("/devices", { method: "POST", body: JSON.stringify(body) }),
   bootstrapDevice: (id: string) =>
@@ -106,6 +109,11 @@ export const api = {
     request(`/devices/${id}/config`, { method: "POST", body: "{}" }),
   pingDevice: (id: string) =>
     request(`/devices/${id}/ping`, { method: "POST", body: "{}" }),
+  pullRecords: (id: string, body?: { page?: number; size?: number }) =>
+    request(`/devices/${id}/records/pull`, {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    }),
   disableDevice: (id: string) =>
     request(`/devices/${id}`, { method: "DELETE" }),
 

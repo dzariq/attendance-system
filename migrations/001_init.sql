@@ -2,9 +2,12 @@ CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   lan_host TEXT NOT NULL,
-  port INTEGER NOT NULL DEFAULT 8060,
+  -- DejaOS access sample listens on :8080 (NOT wiki Vbar :8060).
+  port INTEGER NOT NULL DEFAULT 8080,
   site_id TEXT,
   device_key TEXT,
+  -- DejaOS web /login password (base.password); default sample value is "password".
+  api_password TEXT,
   status TEXT NOT NULL DEFAULT 'registered',
   last_seen_at TEXT,
   sync_state TEXT DEFAULT 'idle',

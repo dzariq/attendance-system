@@ -1,15 +1,62 @@
 /**
- * Stub VF-series device connector.
- * Real LAN calls to :8060 are not made in this prototype slice.
+ * GateMark ↔ VF105 device connector.
+ *
+ * IMPORTANT — two different device HTTP stacks exist:
+ *
+ * 1) DejaOS access sample (`vf105_v12_access_sdk2.0`) — THIS connector.
+ *    Base URL: `http://{lanHost}:8080`
+ *    Auth: POST /login { userPassword } → Authorization: <accessToken>
+ *    People: /insertUser, /delUser, /getUser
+ *    Credentials (vouchers): /insertKey, /delKey, /getKey
+ *      type "300" = face (extra.faceType 0 = JPEG base64, 1 = feature blob)
+ *      type "400" = 6-digit passcode
+ *    Config: /getConfig, /setConfig  (nested groups, e.g. { sys: { pwd: 1 } })
+ *    Records: /getRecord (poll). Live push is MQTT `access_device/v2/event/access`,
+ *    not the wiki Vbar `httpAddr` webhook.
+ *
+ * 2) Wiki Vbar VF HTTP protocol (doc 640) — NOT implemented here.
+ *    Base URL: `http://{device_ip}:8060/` with body field `pass`, paths like
+ *    /person/faceCreate, /person/whiteListSync, /setConfig httpAddr, /findRecords.
+ *
+ * Physical unit under test: 192.168.0.250:8080 (web login password default `password`).
+ * Cloud VMs cannot reach that LAN IP — smoke-test from a Mac on the same LAN.
  */
+import { createHash, randomBytes } from "node:crypto";
 import { sql, nowIso } from "./db.js";
+
+/** Permanent door permission id synced to every enrolled person. */
+export const ALWAYS_PERMISSION_ID = "gm_always";
+
+export type DeviceTarget = {
+  deviceId: string;
+  lanHost: string;
+  port: number;
+  /** DejaOS web /login password (`base.password`). Default on sample: `password`. */
+  apiPassword: string;
+};
 
 export type ConnectorResult = {
   ok: boolean;
-  stubbed: true;
+  stubbed: false;
   action: string;
   message: string;
+  data?: unknown;
+  unreachable?: boolean;
 };
+
+export class DeviceHttpError extends Error {
+  status: number;
+  body: unknown;
+  constructor(message: string, status = 502, body?: unknown) {
+    super(message);
+    this.name = "DeviceHttpError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
+type TokenCache = { token: string; expiresAt: number };
+const tokenCache = new Map<string, TokenCache>();
 
 async function log(deviceId: string | null, action: string, detail: unknown) {
   await sql(
@@ -19,128 +66,571 @@ async function log(deviceId: string | null, action: string, detail: unknown) {
   );
 }
 
-export async function bootstrapDevice(
-  deviceId: string,
-  lanHost: string,
-): Promise<ConnectorResult> {
-  const action = "setPassWord";
-  await log(deviceId, action, { lanHost, note: "stub — would POST /setPassWord" });
-  return {
-    ok: true,
-    stubbed: true,
-    action,
-    message: `Stubbed bootstrap for ${lanHost}:8060`,
+function baseUrl(target: DeviceTarget): string {
+  const host = target.lanHost.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const port = target.port || 8080;
+  return `http://${host}:${port}`;
+}
+
+function cacheKey(target: DeviceTarget): string {
+  return `${target.deviceId}|${baseUrl(target)}`;
+}
+
+function newKeyId(prefix: string): string {
+  return `${prefix}_${randomBytes(6).toString("hex")}`;
+}
+
+function stripDataUrl(b64: string): string {
+  const m = b64.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/);
+  return m ? m[1] : b64;
+}
+
+async function rawFetch(
+  target: DeviceTarget,
+  path: string,
+  init: RequestInit & { timeoutMs?: number } = {},
+): Promise<Response> {
+  const { timeoutMs = 8_000, ...rest } = init;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(`${baseUrl(target)}${path}`, {
+      ...rest,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    const aborted = (err as Error)?.name === "AbortError";
+    throw new DeviceHttpError(
+      aborted
+        ? `Device timed out at ${baseUrl(target)} (Cloud VM cannot reach LAN; test from Mac)`
+        : `Device unreachable at ${baseUrl(target)}: ${(err as Error).message}`,
+      502,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type DeviceEnvelope = {
+  code?: number;
+  message?: string;
+  data?: unknown;
+};
+
+async function parseEnvelope(res: Response): Promise<DeviceEnvelope> {
+  const text = await res.text();
+  try {
+    return JSON.parse(text) as DeviceEnvelope;
+  } catch {
+    throw new DeviceHttpError(
+      `Non-JSON response from device (${res.status})`,
+      502,
+      text.slice(0, 200),
+    );
+  }
+}
+
+async function login(target: DeviceTarget, force = false): Promise<string> {
+  const key = cacheKey(target);
+  const cached = tokenCache.get(key);
+  if (!force && cached && cached.expiresAt > Date.now() + 60_000) {
+    return cached.token;
+  }
+
+  const password = target.apiPassword || "password";
+  const res = await rawFetch(target, "/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ userPassword: password }),
+    timeoutMs: 8_000,
+  });
+  const envelope = await parseEnvelope(res);
+  if (envelope.code !== 200) {
+    throw new DeviceHttpError(
+      envelope.message || `Login failed (code ${envelope.code})`,
+      envelope.code === 403 ? 401 : 502,
+      envelope,
+    );
+  }
+  const token = String(
+    (envelope.data as { accessToken?: string } | null)?.accessToken || "",
+  );
+  if (!token) {
+    throw new DeviceHttpError("Login succeeded but no accessToken returned", 502, envelope);
+  }
+  // Device tokens are valid ~24h; refresh a bit early.
+  tokenCache.set(key, { token, expiresAt: Date.now() + 20 * 60 * 60 * 1000 });
+  return token;
+}
+
+async function authedPost(
+  target: DeviceTarget,
+  path: string,
+  data: unknown,
+  opts: { timeoutMs?: number } = {},
+): Promise<DeviceEnvelope> {
+  const attempt = async (forceLogin: boolean) => {
+    const token = await login(target, forceLogin);
+    const res = await rawFetch(target, path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        // DejaOS web UI sets Authorization to the raw accessToken (no "Bearer ").
+        Authorization: token,
+      },
+      body: JSON.stringify({ data }),
+      timeoutMs: opts.timeoutMs ?? 15_000,
+    });
+    return parseEnvelope(res);
   };
+
+  let envelope = await attempt(false);
+  if (envelope.code === 401) {
+    tokenCache.delete(cacheKey(target));
+    envelope = await attempt(true);
+  }
+  if (envelope.code !== 200) {
+    const detail =
+      Array.isArray(envelope.data) && envelope.data[0]
+        ? JSON.stringify(envelope.data[0])
+        : envelope.message || `Device returned code ${envelope.code}`;
+    throw new DeviceHttpError(detail, 502, envelope);
+  }
+  return envelope;
+}
+
+async function ensureAlwaysPermission(target: DeviceTarget): Promise<void> {
+  const listed = await authedPost(target, "/getPermission", {
+    page: 0,
+    size: 100,
+    permissionId: ALWAYS_PERMISSION_ID,
+  });
+  const content = (listed.data as { content?: unknown[] } | null)?.content;
+  if (Array.isArray(content) && content.length > 0) return;
+
+  await authedPost(target, "/insertPermission", [
+    {
+      permissionId: ALWAYS_PERMISSION_ID,
+      extra: { source: "gatemark" },
+      time: { type: 0 },
+    },
+  ]);
+}
+
+async function upsertPerson(
+  target: DeviceTarget,
+  studentId: string,
+  name: string,
+): Promise<void> {
+  await ensureAlwaysPermission(target);
+  const existing = await authedPost(target, "/getUser", {
+    page: 0,
+    size: 10,
+    userId: studentId,
+  });
+  const content = (existing.data as { content?: unknown[] } | null)?.content;
+  const body = [
+    {
+      userId: studentId,
+      name,
+      permissionIds: [ALWAYS_PERMISSION_ID],
+      extra: {},
+    },
+  ];
+  if (Array.isArray(content) && content.length > 0) {
+    await authedPost(target, "/modifyUser", body);
+  } else {
+    await authedPost(target, "/insertUser", body);
+  }
+}
+
+async function findKeys(
+  target: DeviceTarget,
+  filter: { userId?: string; type?: string },
+): Promise<{ keyId: string; type: string | number; userId: string; code?: string }[]> {
+  const envelope = await authedPost(target, "/getKey", {
+    page: 0,
+    size: 100,
+    ...filter,
+  });
+  const content = (envelope.data as { content?: unknown[] } | null)?.content;
+  return (Array.isArray(content) ? content : []) as {
+    keyId: string;
+    type: string | number;
+    userId: string;
+    code?: string;
+  }[];
+}
+
+function mapVoucherType(type: string | number | undefined): string {
+  const t = String(type ?? "");
+  if (t === "300") return "face";
+  if (t === "400") return "passcode";
+  if (t === "200" || t === "201" || t === "202") return "card";
+  if (t === "500") return "fingerprint";
+  return t || "unknown";
+}
+
+function resultOk(result: unknown): boolean {
+  // DejaOS access sample: result 0 = success, 1 = failure (same polarity as wiki findRecords).
+  return Number(result) === 0;
+}
+
+export async function bootstrapDevice(
+  target: DeviceTarget,
+): Promise<ConnectorResult> {
+  const action = "bootstrap";
+  try {
+    await login(target, true);
+    await ensureAlwaysPermission(target);
+    const cfg = await authedPost(target, "/getConfig", "");
+    const data = cfg.data as Record<string, unknown> | null;
+    const sys = (data?.sys as Record<string, unknown> | undefined) || {};
+    await log(target.deviceId, action, {
+      baseUrl: baseUrl(target),
+      sn: sys.sn,
+      model: sys.model,
+      permission: ALWAYS_PERMISSION_ID,
+      note: "DejaOS :8080 login + always-permission ready",
+    });
+    return {
+      ok: true,
+      stubbed: false,
+      action,
+      message: `Bootstrapped ${baseUrl(target)} (SN ${sys.sn || "unknown"})`,
+      data: { sn: sys.sn, model: sys.model, appVersion: sys.appVersion },
+    };
+  } catch (err) {
+    const message = (err as Error).message;
+    await log(target.deviceId, action, { error: message, unreachable: true });
+    return {
+      ok: false,
+      stubbed: false,
+      action,
+      message,
+      unreachable: true,
+    };
+  }
 }
 
 export async function pushConfig(
-  deviceId: string,
-  lanHost: string,
+  target: DeviceTarget,
   httpAddr: string,
 ): Promise<ConnectorResult> {
   const action = "setConfig";
-  await log(deviceId, action, {
-    lanHost,
-    httpAddr,
-    recMode: 2,
-    opendoorShow: true,
-    note: "stub — would POST /setConfig",
-  });
-  return {
-    ok: true,
-    stubbed: true,
-    action,
-    message: `Stubbed setConfig httpAddr=${httpAddr}`,
-  };
+  try {
+    // Enable passcode UI on device. Real-time punches are MQTT, not wiki httpAddr —
+    // we still record the GateMark webhook URL for operators / future MQTT bridge.
+    await authedPost(target, "/setConfig", {
+      sys: { pwd: 1 },
+    });
+    await log(target.deviceId, action, {
+      baseUrl: baseUrl(target),
+      sys: { pwd: 1 },
+      gatemarkWebhook: httpAddr,
+      note:
+        "DejaOS sample has no wiki httpAddr; enabled sys.pwd. Use MQTT access events or POST …/records/pull.",
+    });
+    return {
+      ok: true,
+      stubbed: false,
+      action,
+      message: `Enabled passcode (sys.pwd=1) on ${baseUrl(target)}. Webhook ${httpAddr} is for GateMark/MQTT bridge — not native DejaOS HTTP push.`,
+      data: { httpAddr, mqttTopic: "access_device/v2/event/access" },
+    };
+  } catch (err) {
+    const message = (err as Error).message;
+    await log(target.deviceId, action, { error: message, httpAddr });
+    return { ok: false, stubbed: false, action, message, unreachable: true };
+  }
 }
 
 export async function enrollFace(
-  deviceId: string,
+  target: DeviceTarget,
   studentId: string,
   name: string,
+  photoBase64?: string,
 ): Promise<ConnectorResult> {
-  const action = "faceCreate";
-  await log(deviceId, action, {
-    employeeNumber: studentId,
-    name,
-    note: "stub — would POST /person/faceCreate",
-  });
-  return {
-    ok: true,
-    stubbed: true,
-    action,
-    message: `Stubbed faceCreate for ${studentId} on ${deviceId}`,
-  };
+  const action = "insertKey:face";
+  try {
+    if (!photoBase64) {
+      const message =
+        "Face enroll on VF105 requires photoBase64 (JPEG). Pass it in the enrollment request body.";
+      await log(target.deviceId, action, { studentId, error: message });
+      return { ok: false, stubbed: false, action, message };
+    }
+    await upsertPerson(target, studentId, name);
+    const existing = await findKeys(target, { userId: studentId, type: "300" });
+    if (existing.length > 0) {
+      await authedPost(target, "/delKey", {
+        keyIds: existing.map((k) => k.keyId),
+      });
+    }
+    const keyId = newKeyId("face");
+    await authedPost(
+      target,
+      "/insertKey",
+      [
+        {
+          keyId,
+          userId: studentId,
+          type: "300",
+          code: stripDataUrl(photoBase64),
+          extra: { faceType: 0 },
+        },
+      ],
+      { timeoutMs: 60_000 },
+    );
+    await log(target.deviceId, action, {
+      studentId,
+      keyId,
+      faceType: 0,
+      photoSha256: createHash("sha256")
+        .update(stripDataUrl(photoBase64))
+        .digest("hex")
+        .slice(0, 16),
+    });
+    return {
+      ok: true,
+      stubbed: false,
+      action,
+      message: `Face enrolled for ${studentId} on ${baseUrl(target)}`,
+      data: { keyId },
+    };
+  } catch (err) {
+    const message = (err as Error).message;
+    await log(target.deviceId, action, { studentId, error: message });
+    return { ok: false, stubbed: false, action, message, unreachable: true };
+  }
 }
 
 export async function deleteFace(
-  deviceId: string,
+  target: DeviceTarget,
   studentId: string,
 ): Promise<ConnectorResult> {
-  const action = "faceDelete";
-  await log(deviceId, action, {
-    employeeNumber: studentId,
-    note: "stub — would POST /person/faceDelete",
-  });
-  return {
-    ok: true,
-    stubbed: true,
-    action,
-    message: `Stubbed faceDelete for ${studentId}`,
-  };
+  const action = "delKey:face";
+  try {
+    const existing = await findKeys(target, { userId: studentId, type: "300" });
+    if (existing.length > 0) {
+      await authedPost(target, "/delKey", {
+        keyIds: existing.map((k) => k.keyId),
+      });
+    }
+    await log(target.deviceId, action, {
+      studentId,
+      deleted: existing.map((k) => k.keyId),
+    });
+    return {
+      ok: true,
+      stubbed: false,
+      action,
+      message: `Face credentials removed for ${studentId}`,
+      data: { deleted: existing.length },
+    };
+  } catch (err) {
+    const message = (err as Error).message;
+    await log(target.deviceId, action, { studentId, error: message });
+    return { ok: false, stubbed: false, action, message, unreachable: true };
+  }
 }
 
 export async function syncPasscode(
-  deviceId: string,
+  target: DeviceTarget,
   studentId: string,
   name: string,
   passcode: string,
 ): Promise<ConnectorResult> {
-  const action = "whiteListSync";
-  await log(deviceId, action, {
-    userType: 404,
-    userId: studentId,
-    userName: name,
-    userData: "***",
-    note: "stub — would POST /person/whiteListSync",
-  });
-  return {
-    ok: true,
-    stubbed: true,
-    action,
-    message: `Stubbed passcode whitelist for ${studentId}`,
-  };
+  const action = "insertKey:passcode";
+  try {
+    if (!/^\d{6}$/.test(passcode)) {
+      throw new DeviceHttpError("Passcode must be exactly 6 digits", 400);
+    }
+    await upsertPerson(target, studentId, name);
+    const existing = await findKeys(target, { userId: studentId, type: "400" });
+    if (existing.length > 0) {
+      await authedPost(target, "/delKey", {
+        keyIds: existing.map((k) => k.keyId),
+      });
+    }
+    const keyId = newKeyId("pwd");
+    await authedPost(target, "/insertKey", [
+      {
+        keyId,
+        userId: studentId,
+        type: "400",
+        code: passcode,
+        extra: {},
+      },
+    ]);
+    await log(target.deviceId, action, {
+      studentId,
+      keyId,
+      userType: 400,
+      userData: "***",
+    });
+    return {
+      ok: true,
+      stubbed: false,
+      action,
+      message: `Passcode synced for ${studentId} on ${baseUrl(target)}`,
+      data: { keyId },
+    };
+  } catch (err) {
+    const message = (err as Error).message;
+    await log(target.deviceId, action, { studentId, error: message });
+    return { ok: false, stubbed: false, action, message, unreachable: true };
+  }
 }
 
 export async function revokePasscode(
-  deviceId: string,
+  target: DeviceTarget,
   studentId: string,
 ): Promise<ConnectorResult> {
-  const action = "whiteListRevoke";
-  await log(deviceId, action, {
-    userType: 404,
-    userId: studentId,
-    note: "stub — would sync revoke",
-  });
-  return {
-    ok: true,
-    stubbed: true,
-    action,
-    message: `Stubbed passcode revoke for ${studentId}`,
-  };
+  const action = "delKey:passcode";
+  try {
+    const existing = await findKeys(target, { userId: studentId, type: "400" });
+    if (existing.length > 0) {
+      await authedPost(target, "/delKey", {
+        keyIds: existing.map((k) => k.keyId),
+      });
+    }
+    await log(target.deviceId, action, {
+      studentId,
+      deleted: existing.map((k) => k.keyId),
+    });
+    return {
+      ok: true,
+      stubbed: false,
+      action,
+      message: `Passcode revoked for ${studentId}`,
+      data: { deleted: existing.length },
+    };
+  } catch (err) {
+    const message = (err as Error).message;
+    await log(target.deviceId, action, { studentId, error: message });
+    return { ok: false, stubbed: false, action, message, unreachable: true };
+  }
 }
 
 export async function pingDevice(
-  deviceId: string,
-  lanHost: string,
+  target: DeviceTarget,
 ): Promise<ConnectorResult> {
   const action = "ping";
-  await log(deviceId, action, { lanHost, note: "stub — device unreachable by design" });
+  try {
+    // Prefer authenticated getConfig for SN/model; fall back to public probe.
+    let data: Record<string, unknown> | null = null;
+    try {
+      const cfg = await authedPost(target, "/getConfig", "sys");
+      data = (cfg.data as Record<string, unknown>) || null;
+    } catch {
+      const res = await rawFetch(target, "/getPublicConfig", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        timeoutMs: 5_000,
+      });
+      const envelope = await parseEnvelope(res);
+      if (envelope.code !== 200) {
+        throw new DeviceHttpError(
+          envelope.message || "Public config probe failed",
+          502,
+          envelope,
+        );
+      }
+      data = (envelope.data as Record<string, unknown>) || null;
+    }
+    const sys = (data?.sys as Record<string, unknown> | undefined) || data || {};
+    await log(target.deviceId, action, {
+      baseUrl: baseUrl(target),
+      sn: sys.sn,
+      model: sys.model || data?.model,
+    });
+    return {
+      ok: true,
+      stubbed: false,
+      action,
+      message: `Reachable ${baseUrl(target)} (model ${sys.model || data?.model || "?"})`,
+      data: { sn: sys.sn, model: sys.model || data?.model },
+    };
+  } catch (err) {
+    const message = (err as Error).message;
+    await log(target.deviceId, action, { error: message, unreachable: true });
+    return { ok: false, stubbed: false, action, message, unreachable: true };
+  }
+}
+
+export type DeviceRecord = {
+  id?: string;
+  userId?: string;
+  name?: string;
+  type?: string | number;
+  result?: number;
+  timeStamp?: number;
+  code?: string;
+  message?: string;
+  modality: string;
+  recognizedAt: string;
+  success: boolean;
+};
+
+export async function pullRecords(
+  target: DeviceTarget,
+  opts: { page?: number; size?: number; startTime?: number; endTime?: number } = {},
+): Promise<ConnectorResult & { records?: DeviceRecord[] }> {
+  const action = "getRecord";
+  try {
+    const envelope = await authedPost(target, "/getRecord", {
+      page: opts.page ?? 0,
+      size: opts.size ?? 50,
+      ...(opts.startTime != null ? { startTime: opts.startTime } : {}),
+      ...(opts.endTime != null ? { endTime: opts.endTime } : {}),
+    });
+    const payload = envelope.data as { content?: Record<string, unknown>[] } | null;
+    const raw = Array.isArray(payload?.content) ? payload!.content! : [];
+    const records: DeviceRecord[] = raw.map((r) => {
+      const ts = Number(r.timeStamp);
+      const recognizedAt = Number.isFinite(ts)
+        ? new Date(ts * 1000).toISOString()
+        : nowIso();
+      return {
+        id: r.id != null ? String(r.id) : undefined,
+        userId: r.userId != null ? String(r.userId) : undefined,
+        name: r.name != null ? String(r.name) : undefined,
+        type: r.type as string | number | undefined,
+        result: r.result != null ? Number(r.result) : undefined,
+        timeStamp: Number.isFinite(ts) ? ts : undefined,
+        code: r.code != null ? String(r.code) : undefined,
+        message: r.message != null ? String(r.message) : undefined,
+        modality: mapVoucherType(r.type as string | number | undefined),
+        recognizedAt,
+        success: resultOk(r.result),
+      };
+    });
+    await log(target.deviceId, action, {
+      count: records.length,
+      page: opts.page ?? 0,
+    });
+    return {
+      ok: true,
+      stubbed: false,
+      action,
+      message: `Pulled ${records.length} record(s) from ${baseUrl(target)}`,
+      records,
+      data: { total: (payload as { total?: number } | null)?.total },
+    };
+  } catch (err) {
+    const message = (err as Error).message;
+    await log(target.deviceId, action, { error: message });
+    return { ok: false, stubbed: false, action, message, unreachable: true };
+  }
+}
+
+export function targetFromRow(row: Record<string, unknown>): DeviceTarget {
   return {
-    ok: true,
-    stubbed: true,
-    action,
-    message: `Stubbed ping to ${lanHost}:8060 (mock online)`,
+    deviceId: String(row.id),
+    lanHost: String(row.lan_host),
+    port: Number(row.port) || 8080,
+    apiPassword: String(row.api_password || "password"),
   };
 }
 

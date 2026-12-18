@@ -6,10 +6,12 @@ export default function Devices() {
   const [flash, setFlash] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({
-    name: "",
-    lanHost: "",
-    siteId: "",
+    name: "VF105 Gate",
+    lanHost: "192.168.0.250",
+    port: "8080",
+    siteId: "campus-lan",
     deviceKey: "",
+    apiPassword: "password",
   });
 
   async function load() {
@@ -28,11 +30,20 @@ export default function Devices() {
       await api.createDevice({
         name: form.name,
         lanHost: form.lanHost,
+        port: Number(form.port) || 8080,
         siteId: form.siteId || undefined,
         deviceKey: form.deviceKey || undefined,
+        apiPassword: form.apiPassword || "password",
       });
-      setForm({ name: "", lanHost: "", siteId: "", deviceKey: "" });
-      setFlash("Device registered (mock LAN host).");
+      setForm({
+        name: "",
+        lanHost: "192.168.0.250",
+        port: "8080",
+        siteId: "",
+        deviceKey: "",
+        apiPassword: "password",
+      });
+      setFlash("Device registered for DejaOS :8080.");
       await load();
     } catch (err) {
       setError(String((err as Error).message));
@@ -42,7 +53,7 @@ export default function Devices() {
   async function run(msg: string, fn: () => Promise<unknown>) {
     setError(null);
     try {
-      const result = (await fn()) as { message?: string };
+      const result = (await fn()) as { message?: string; ok?: boolean };
       setFlash(result.message || msg);
       await load();
     } catch (err) {
@@ -56,8 +67,9 @@ export default function Devices() {
         <div>
           <h1>Devices</h1>
           <p>
-            Registry of VF-style terminals on the school LAN. Connector calls are
-            stubbed — no real hardware required.
+            Register VF105 terminals running the DejaOS access sample on{" "}
+            <strong>:8080</strong> (not wiki Vbar :8060). Connector talks LAN
+            HTTP with the web login password.
           </p>
         </div>
       </div>
@@ -82,9 +94,32 @@ export default function Devices() {
             <input
               id="dhost"
               required
-              placeholder="192.168.1.70"
+              placeholder="192.168.0.250"
               value={form.lanHost}
               onChange={(e) => setForm({ ...form, lanHost: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="dport">Port</label>
+            <input
+              id="dport"
+              required
+              inputMode="numeric"
+              value={form.port}
+              onChange={(e) => setForm({ ...form, port: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="dpass">API / web password</label>
+            <input
+              id="dpass"
+              type="password"
+              autoComplete="off"
+              placeholder="password"
+              value={form.apiPassword}
+              onChange={(e) =>
+                setForm({ ...form, apiPassword: e.target.value })
+              }
             />
           </div>
           <div className="field">
@@ -99,6 +134,7 @@ export default function Devices() {
             <label htmlFor="dkey">Device key / SN</label>
             <input
               id="dkey"
+              placeholder="Filled from Ping/Bootstrap SN if empty"
               value={form.deviceKey}
               onChange={(e) => setForm({ ...form, deviceKey: e.target.value })}
             />
@@ -128,6 +164,7 @@ export default function Devices() {
                   {d.name}
                   <div className="muted" style={{ fontSize: "0.8rem" }}>
                     {d.id}
+                    {d.hasApiPassword ? " · api pass set" : ""}
                   </div>
                 </td>
                 <td>
@@ -150,9 +187,7 @@ export default function Devices() {
                       className="btn btn-ghost"
                       type="button"
                       onClick={() =>
-                        run("Bootstrapped (stub).", () =>
-                          api.bootstrapDevice(d.id),
-                        )
+                        run("Bootstrapped.", () => api.bootstrapDevice(d.id))
                       }
                     >
                       Bootstrap
@@ -161,7 +196,7 @@ export default function Devices() {
                       className="btn btn-ghost"
                       type="button"
                       onClick={() =>
-                        run("Config pushed (stub).", () => api.pushConfig(d.id))
+                        run("Config pushed.", () => api.pushConfig(d.id))
                       }
                     >
                       Push config
@@ -169,11 +204,18 @@ export default function Devices() {
                     <button
                       className="btn btn-ghost"
                       type="button"
-                      onClick={() =>
-                        run("Ping ok (stub).", () => api.pingDevice(d.id))
-                      }
+                      onClick={() => run("Ping ok.", () => api.pingDevice(d.id))}
                     >
                       Ping
+                    </button>
+                    <button
+                      className="btn btn-ghost"
+                      type="button"
+                      onClick={() =>
+                        run("Records pulled.", () => api.pullRecords(d.id))
+                      }
+                    >
+                      Pull records
                     </button>
                     {d.status !== "disabled" && (
                       <button

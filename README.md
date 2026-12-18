@@ -1,6 +1,21 @@
-# GateMark — Device Attendance Admin (prototype)
+# GateMark — Device Attendance Admin
 
-Local school admin portal for **face + passcode** attendance with VF-style terminals. Admin-only — no student mobile app. Device LAN calls are **stubbed**; use the built-in simulator to punch without hardware.
+School admin portal for **face + passcode** attendance with VF105 terminals. Admin-only — no student mobile app.
+
+## Device protocol: `:8080` vs `:8060`
+
+| Stack | Port | Auth | Used by GateMark? |
+|-------|------|------|-------------------|
+| **DejaOS access sample** (`vf105_v12_access_sdk2.0`) | **8080** | `POST /login` → `Authorization: <accessToken>` | **Yes** (this repo) |
+| Wiki Vbar VF HTTP (doc 640) | **8060** | body field `pass` | No — different paths (`/person/faceCreate`, `httpAddr`, …) |
+
+Physical unit: `http://192.168.0.250:8080` (web login password `password`). Face + passcode verified on-device. Cloud VMs cannot reach that LAN IP — run smoke tests from a Mac on the same network.
+
+Live recognition push on the DejaOS sample is **MQTT** (`access_device/v2/event/access`), not wiki `httpAddr`. GateMark ingests punches via:
+
+1. `POST /api/v1/devices/{id}/records/pull` → device `/getRecord`
+2. Optional HTTP webhook (wiki shape or MQTT-bridged batch) at `/api/v1/webhooks/devices/{id}/recognition`
+3. Built-in simulator (no hardware)
 
 ## Quick start
 
@@ -12,55 +27,85 @@ npm run dev
 - UI: [http://localhost:5173](http://localhost:5173)
 - API: [http://localhost:8787/api/v1](http://localhost:8787/api/v1)
 
-Local data uses PGlite in `.pglite/` (Postgres when `DATABASE_URL` is set for hosted publish). Seeded on first boot when empty (5 students, 2 devices, 1 open session).
+Local data uses PGlite in `.pglite/` (Postgres when `DATABASE_URL` is set). Seeded on first boot when empty (5 students, VF105 @ `192.168.0.250:8080`, simulator device, 1 open session).
 
 ## Admin pages
 
 | Page | Path | What it does |
 |------|------|----------------|
 | Home | `/` | Brand hero + entry CTAs |
-| Students | `/students` | CRUD + face/passcode enrollment status |
+| Students | `/students` | CRUD + face/passcode enrollment |
 | Attendance | `/attendance` | List/filter punches; void corrections |
-| Devices | `/devices` | Mock LAN device registry; bootstrap/config/ping stubs |
+| Devices | `/devices` | Register LAN host:8080, bootstrap / config / ping / pull records |
 | Sessions | `/sessions` | Open/close attendance windows |
 | Simulator | `/simulator` | Fire a face/passcode recognition into the webhook |
 
-## Simulate a punch
+## Mac LAN smoke test (physical VF105)
 
-1. Open **Simulator**.
-2. Pick a device (e.g. Main Gate A) and a student who has the matching enrollment (Ali has both face and passcode).
-3. Choose modality **face** or **passcode** → **Fire recognition**.
-4. Check **Attendance** for the new punch (times display in Asia/Kuala_Lumpur).
+From a Mac that can open `http://192.168.0.250:8080/` (login password `password`):
 
-API equivalent:
+```bash
+# 1. Start GateMark on the Mac (same LAN as the terminal)
+npm install && npm run dev
+
+# 2. Confirm Devices shows VF105 Gate @ 192.168.0.250:8080
+#    (seeded) or register it with api password `password`, port 8080.
+
+# 3. Ping / bootstrap (must be on LAN — fails from Cloud)
+curl -s -X POST http://localhost:8787/api/v1/devices/dev_vf105_gate/ping
+curl -s -X POST http://localhost:8787/api/v1/devices/dev_vf105_gate/bootstrap
+curl -s -X POST http://localhost:8787/api/v1/devices/dev_vf105_gate/config
+
+# 4. Sync a 6-digit passcode to the device for a student
+curl -s -X POST http://localhost:8787/api/v1/students/STU2024005/enrollment/passcode \
+  -H 'content-type: application/json' \
+  -d '{"deviceIds":["dev_vf105_gate"]}'
+
+# 5. Face enroll requires a JPEG base64 photo
+curl -s -X POST http://localhost:8787/api/v1/students/STU2024005/enrollment/face \
+  -H 'content-type: application/json' \
+  -d '{"replace":true,"deviceIds":["dev_vf105_gate"],"photoBase64":"<JPEG_BASE64>"}'
+
+# 6. After face/passcode punches on the terminal, pull records into attendance
+curl -s -X POST http://localhost:8787/api/v1/devices/dev_vf105_gate/records/pull \
+  -H 'content-type: application/json' \
+  -d '{"page":0,"size":50}'
+```
+
+Direct device probes (no GateMark):
+
+```bash
+curl -s http://192.168.0.250:8080/getPublicConfig -H 'content-type: application/json' -d '{}'
+curl -s http://192.168.0.250:8080/login -H 'content-type: application/json' \
+  -d '{"userPassword":"password"}'
+# Use returned data.accessToken as Authorization header (raw token, no Bearer prefix)
+```
+
+## Connector mapping (DejaOS :8080)
+
+| GateMark action | Device HTTP |
+|-----------------|-------------|
+| Ping / bootstrap | `/login`, `/getConfig`, `/insertPermission` (`gm_always`) |
+| Push config | `/setConfig` `{ sys: { pwd: 1 } }` (enables passcode UI) |
+| Enroll face | `/insertUser` + `/insertKey` type `300` (`faceType: 0` + JPEG base64) |
+| Issue passcode | `/insertUser` + `/insertKey` type `400` (6 digits) |
+| Pull punches | `/getRecord` → attendance ingest |
+
+## Simulate a punch (no hardware)
 
 ```bash
 curl -s -X POST http://localhost:8787/api/v1/simulator/recognize \
   -H 'content-type: application/json' \
-  -d '{"deviceId":"dev_gate_a","studentId":"STU2024001","modality":"face"}'
+  -d '{"deviceId":"dev_vf105_gate","studentId":"STU2024001","modality":"face"}'
 ```
 
-Webhook shape (what a real device would POST). `deviceKey` must match the key stored for that device (set at registration / seed; not returned by list APIs):
-
-`POST /api/v1/webhooks/devices/{deviceId}/recognition`
-
-```json
-{
-  "ip": "192.168.1.50",
-  "personId": "STU2024001",
-  "time": "2026-12-13T02:00:00.000Z",
-  "deviceKey": "<device-secret>",
-  "type": "face"
-}
-```
-
-Admin API routes require a signed-in Cursor viewer on the hosted app (locally a simulated viewer is used).
+Webhook `deviceKey` must match the key stored for that device (set at registration / seed / bootstrap SN).
 
 ## Stack
 
 - Express + TypeScript + Postgres (`pg` / `@electric-sql/pglite` locally)
 - React 19 + Vite + React Router
-- Stub device connector (logs intended `:8060` calls; no real VF HTTP)
+- Real DejaOS `:8080` HTTP connector (LAN); simulator for offline demos
 
 ## Scripts
 
