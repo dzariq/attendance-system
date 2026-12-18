@@ -81,7 +81,19 @@ export const api = {
       body: JSON.stringify(body),
     }),
   deactivateStudent: (id: string) =>
-    request(`/students/${id}`, { method: "DELETE" }),
+    request(`/students/${id}?soft=1`, { method: "DELETE" }),
+  deleteStudent: (id: string, opts?: { fromDevice?: boolean }) =>
+    request<{
+      studentId: string;
+      deleted: boolean;
+      message?: string;
+      deviceResults?: { deviceId: string; ok: boolean; message: string }[];
+    }>(`/students/${id}`, {
+      method: "DELETE",
+      body: JSON.stringify({
+        fromDevice: opts?.fromDevice !== false,
+      }),
+    }),
   enrollFace: (id: string, replace = true, photoBase64?: string) =>
     request(`/students/${id}/enrollment/face`, {
       method: "POST",

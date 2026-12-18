@@ -511,15 +511,70 @@ api.patch("/students/:studentId", async (req, res) => {
 });
 
 api.delete("/students/:studentId", async (req, res) => {
+  const studentId = String(req.params.studentId);
   const existingRows = await sql(`SELECT * FROM students WHERE id = $1`, [
-    req.params.studentId,
+    studentId,
   ]);
   if (!existingRows[0]) return res.status(404).json({ error: "Student not found" });
-  await sql(`UPDATE students SET status='inactive', updated_at=$1 WHERE id=$2`, [
-    nowIso(),
-    req.params.studentId,
-  ]);
-  res.json({ studentId: req.params.studentId, status: "inactive" });
+
+  const soft =
+    req.query.soft === "1" ||
+    req.query.soft === "true" ||
+    req.body?.soft === true;
+  if (soft) {
+    await sql(`UPDATE students SET status='inactive', updated_at=$1 WHERE id=$2`, [
+      nowIso(),
+      studentId,
+    ]);
+    return res.json({ studentId, status: "inactive", deleted: false });
+  }
+
+  const fromDevice =
+    req.query.fromDevice !== "0" &&
+    req.query.fromDevice !== "false" &&
+    req.body?.fromDevice !== false;
+
+  const deviceResults: {
+    deviceId: string;
+    ok: boolean;
+    message: string;
+  }[] = [];
+  if (fromDevice) {
+    const devices = await loadActiveDevices(
+      Array.isArray(req.body?.deviceIds) ? req.body.deviceIds : undefined,
+    );
+    for (const device of devices) {
+      const result = await connector.deletePerson(
+        deviceTarget(device),
+        studentId,
+      );
+      deviceResults.push({
+        deviceId: String(device.id),
+        ok: result.ok,
+        message: result.message,
+      });
+    }
+  }
+
+  // Punches reference students — clear them so the roster row can go.
+  await sql(`DELETE FROM punches WHERE student_id = $1`, [studentId]);
+  await sql(`DELETE FROM students WHERE id = $1`, [studentId]);
+
+  const deviceFailed = deviceResults.filter((d) => !d.ok);
+  res.json({
+    studentId,
+    deleted: true,
+    fromDevice,
+    deviceResults,
+    message:
+      deviceFailed.length > 0
+        ? `Deleted ${studentId} from GateMark; ${deviceFailed.length} device(s) failed: ${deviceFailed
+            .map((d) => `${d.deviceId}: ${d.message}`)
+            .join("; ")}`
+        : fromDevice
+          ? `Deleted ${studentId} from GateMark and ${deviceResults.length} device(s)`
+          : `Deleted ${studentId} from GateMark`,
+  });
 });
 
 // —— Enrollment ——

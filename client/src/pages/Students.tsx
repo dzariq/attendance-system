@@ -231,7 +231,7 @@ export default function Students() {
                     )}
                     {s.status === "active" && (
                       <button
-                        className="btn btn-danger"
+                        className="btn btn-ghost"
                         type="button"
                         onClick={() =>
                           run("Student deactivated.", () =>
@@ -242,6 +242,29 @@ export default function Students() {
                         Deactivate
                       </button>
                     )}
+                    <button
+                      className="btn btn-danger"
+                      type="button"
+                      onClick={async () => {
+                        const ok = window.confirm(
+                          `Delete ${s.name} (${s.id}) from GateMark?\n\nThis removes the student from the list and their local punches. They will also be removed from connected VF105 devices when possible.`,
+                        );
+                        if (!ok) return;
+                        setError(null);
+                        setFlash(null);
+                        try {
+                          const result = await api.deleteStudent(s.id, {
+                            fromDevice: true,
+                          });
+                          setFlash(result.message || "Student deleted.");
+                          await load();
+                        } catch (err) {
+                          setError(String((err as Error).message));
+                        }
+                      }}
+                    >
+                      Delete
+                    </button>
                   </div>
                 </td>
               </tr>

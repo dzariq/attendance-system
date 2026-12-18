@@ -446,6 +446,32 @@ export async function deleteFace(
   }
 }
 
+/** Remove person + vouchers on device via DejaOS `/delUser`. */
+export async function deletePerson(
+  target: DeviceTarget,
+  studentId: string,
+): Promise<ConnectorResult> {
+  const action = "delUser";
+  try {
+    await authedPost(target, "/delUser", [studentId]);
+    await log(target.deviceId, action, { studentId });
+    return {
+      ok: true,
+      stubbed: false,
+      action,
+      message: `Removed ${studentId} from ${baseUrl(target)}`,
+    };
+  } catch (err) {
+    const result = failureResult(action, err);
+    await log(target.deviceId, action, {
+      studentId,
+      error: result.message,
+      authFailed: Boolean(result.authFailed),
+    });
+    return result;
+  }
+}
+
 export async function syncPasscode(
   target: DeviceTarget,
   studentId: string,
