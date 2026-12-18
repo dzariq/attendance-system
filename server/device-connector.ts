@@ -42,6 +42,8 @@ export type ConnectorResult = {
   message: string;
   data?: unknown;
   unreachable?: boolean;
+  /** True when device /login rejected the stored API password. */
+  authFailed?: boolean;
 };
 
 export class DeviceHttpError extends Error {
@@ -74,6 +76,13 @@ function baseUrl(target: DeviceTarget): string {
 
 function cacheKey(target: DeviceTarget): string {
   return `${target.deviceId}|${baseUrl(target)}`;
+}
+
+/** Drop cached access tokens for a device (call after apiPassword changes). */
+export function clearDeviceTokens(deviceId: string) {
+  for (const key of tokenCache.keys()) {
+    if (key.startsWith(`${deviceId}|`)) tokenCache.delete(key);
+  }
 }
 
 function newKeyId(prefix: string): string {
@@ -146,9 +155,12 @@ async function login(target: DeviceTarget, force = false): Promise<string> {
   });
   const envelope = await parseEnvelope(res);
   if (envelope.code !== 200) {
+    const authFail = envelope.code === 403 || envelope.code === 401;
     throw new DeviceHttpError(
-      envelope.message || `Login failed (code ${envelope.code})`,
-      envelope.code === 403 ? 401 : 502,
+      authFail
+        ? `Device login rejected (wrong web/API password for ${baseUrl(target)}). Open the device UI at that URL, confirm the password, then update GateMark’s API password for this device.`
+        : envelope.message || `Login failed (code ${envelope.code})`,
+      authFail ? 401 : 502,
       envelope,
     );
   }
@@ -620,8 +632,23 @@ export async function pullRecords(
     };
   } catch (err) {
     const message = (err as Error).message;
-    await log(target.deviceId, action, { error: message });
-    return { ok: false, stubbed: false, action, message, unreachable: true };
+    const httpErr = err instanceof DeviceHttpError ? err : null;
+    const authFailed = httpErr?.status === 401;
+    const unreachable =
+      !authFailed &&
+      (!httpErr || /unreachable|timed out/i.test(message));
+    await log(target.deviceId, action, {
+      error: message,
+      authFailed: Boolean(authFailed),
+    });
+    return {
+      ok: false,
+      stubbed: false,
+      action,
+      message,
+      unreachable,
+      authFailed: Boolean(authFailed),
+    };
   }
 }
 

@@ -7,7 +7,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const detail =
+      (typeof data.message === "string" && data.message) ||
+      (typeof data.error === "string" && data.error) ||
+      `Request failed (${res.status})`;
+    throw new Error(detail);
   }
   return data as T;
 }
@@ -103,6 +107,21 @@ export const api = {
     apiPassword?: string;
   }) =>
     request<Device>("/devices", { method: "POST", body: JSON.stringify(body) }),
+  updateDevice: (
+    id: string,
+    body: {
+      name?: string;
+      lanHost?: string;
+      port?: number;
+      siteId?: string;
+      deviceKey?: string;
+      apiPassword?: string;
+    },
+  ) =>
+    request<Device>(`/devices/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
   bootstrapDevice: (id: string) =>
     request(`/devices/${id}/bootstrap`, { method: "POST", body: "{}" }),
   pushConfig: (id: string) =>

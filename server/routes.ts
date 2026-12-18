@@ -193,6 +193,9 @@ api.patch("/devices/:deviceId", async (req, res) => {
     req.body.apiPassword !== undefined
       ? req.body.apiPassword
       : existing.api_password;
+  if (req.body.apiPassword !== undefined) {
+    connector.clearDeviceTokens(String(req.params.deviceId));
+  }
   const now = nowIso();
   await sql(
     `UPDATE devices SET name=$1, lan_host=$2, port=$3, site_id=$4, device_key=$5, api_password=$6, updated_at=$7 WHERE id=$8`,
@@ -278,7 +281,8 @@ api.post("/devices/:deviceId/records/pull", async (req, res) => {
     endTime: req.body?.endTime != null ? Number(req.body.endTime) : undefined,
   });
   if (!result.ok || !result.records) {
-    return res.status(502).json({ deviceId: row.id, ...result });
+    const status = result.authFailed ? 401 : 502;
+    return res.status(status).json({ deviceId: row.id, ...result });
   }
 
   const punches = [];

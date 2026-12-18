@@ -217,6 +217,22 @@ export default function Devices() {
                     >
                       Pull records
                     </button>
+                    <button
+                      className="btn btn-ghost"
+                      type="button"
+                      onClick={() => {
+                        const next = window.prompt(
+                          `API / web password for ${d.name}\n(must match device login at http://${d.lanHost}:${d.port}/)`,
+                          "",
+                        );
+                        if (next == null) return;
+                        run("API password updated.", () =>
+                          api.updateDevice(d.id, { apiPassword: next }),
+                        );
+                      }}
+                    >
+                      Set password
+                    </button>
                     {d.status !== "disabled" && (
                       <button
                         className="btn btn-danger"
