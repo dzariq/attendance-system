@@ -758,7 +758,7 @@ export type DeviceLiveConfig = {
 
 export async function readLiveConfig(
   target: DeviceTarget,
-): Promise<DeviceLiveConfig> {
+): Promise<DeviceLiveConfig & { heartEn: number; mqttClientId: string }> {
   const cfg = await authedPost(target, "/getConfig", "");
   const data = (cfg.data || {}) as Record<string, unknown>;
   const sys = (data.sys as Record<string, unknown> | undefined) || {};
@@ -770,7 +770,16 @@ export async function readLiveConfig(
     mqttUsername: String(mqtt.username || data["mqtt.username"] || ""),
     mqttPassword: String(mqtt.password || data["mqtt.password"] || ""),
     mqttPrefix: String(mqtt.prefix || data["mqtt.prefix"] || ""),
+    heartEn: Number(sys.heart_en ?? 0),
+    mqttClientId: String(mqtt.clientId || ""),
   };
+}
+
+export async function setDeviceConfig(
+  target: DeviceTarget,
+  config: Record<string, unknown>,
+): Promise<void> {
+  await authedPost(target, "/setConfig", config);
 }
 
 export async function pullRecords(

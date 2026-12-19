@@ -3,6 +3,7 @@ import cors from "cors";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import { startLocalMqttBroker } from "./local-mqtt.js";
 import { api } from "./routes.js";
 import { startRecordSync } from "./record-sync.js";
 import { seedIfEmpty } from "./seed.js";
@@ -14,6 +15,7 @@ const PORT = Number(process.env.PORT) || 8787;
 const seedResult = await seedIfEmpty();
 console.log(seedResult.message);
 await ensureDefaultTenant();
+await startLocalMqttBroker();
 
 const app = express();
 const corsOrigin = process.env.CORS_ORIGIN;

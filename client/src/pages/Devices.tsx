@@ -85,8 +85,8 @@ export default function Devices() {
           <p>
             Register VF105 terminals running the DejaOS access sample on{" "}
             <strong>:8080</strong> (not wiki Vbar :8060). Assign the device to a
-            class on Classes. GateMark pulls punches automatically; Pull records
-            is still available for a manual refresh.
+            class on Classes. GateMark runs a LAN MQTT broker and pulls punches
+            automatically; Pull records is still available for a manual refresh.
           </p>
         </div>
       </div>

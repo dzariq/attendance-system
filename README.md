@@ -14,7 +14,7 @@ Physical unit: `http://192.168.0.250:8080` (web login password `password`). Face
 Live recognition push on the DejaOS sample is **MQTT** (`access_device/v2/event/access`), not wiki `httpAddr`. GateMark ingests punches automatically:
 
 1. Background poll of device `/getRecord` every 2 seconds for bound LAN terminals
-2. MQTT listen on the device’s configured broker for `access_device/v2/event/access`
+2. Local MQTT broker on port 1883; GateMark points the VF105 at this Mac and ingests `access_device/v2/event/access`
 3. Manual `POST /api/v1/devices/{id}/records/pull` (Devices → Pull records)
 4. Optional HTTP webhook (wiki shape or MQTT-bridged batch) at `/api/v1/webhooks/devices/{id}/recognition`
 5. Built-in simulator (no hardware)

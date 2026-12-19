@@ -752,9 +752,11 @@ export async function ingestMqttAccess(
 ) {
   const batch = Array.isArray(payload.data)
     ? (payload.data as Record<string, unknown>[])
-    : Array.isArray(payload.records)
-      ? (payload.records as Record<string, unknown>[])
-      : [];
+    : payload.data && typeof payload.data === "object"
+      ? [payload.data as Record<string, unknown>]
+      : Array.isArray(payload.records)
+        ? (payload.records as Record<string, unknown>[])
+        : [];
   const records = batch.map((record) => {
     const ts = Number(record.timeStamp ?? record.time);
     const recognizedAt = Number.isFinite(ts)

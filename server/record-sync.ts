@@ -1,6 +1,10 @@
 import mqtt, { type MqttClient } from "mqtt";
 import { sql, nowIso } from "./db.js";
 import * as connector from "./device-connector.js";
+import {
+  localMqttUrlForDevice,
+  localMqttUrlForGateMark,
+} from "./local-mqtt.js";
 import { ingestDeviceRecords, ingestMqttAccess } from "./routes.js";
 
 const POLL_MS = 2000;
@@ -133,12 +137,22 @@ async function refreshMqtt() {
     seen.add(deviceId);
     try {
       const live = await connector.readLiveConfig(connector.targetFromRow(row));
-      if (!live.mqttAddr) {
-        closeMqtt(deviceId);
-        continue;
+      const deviceBroker = localMqttUrlForDevice();
+      if (live.mqttAddr !== deviceBroker) {
+        await connector.setDeviceConfig(connector.targetFromRow(row), {
+          mqtt: { addr: deviceBroker },
+        });
+        console.log(
+          `[record-sync] pointed ${deviceId} MQTT at GateMark broker ${deviceBroker} (was ${live.mqttAddr || "unset"})`,
+        );
       }
-      const topic = `${live.mqttPrefix}access_device/v2/event/access`;
-      const brokerKey = `${live.mqttAddr}|${live.mqttUsername}|${topic}|${live.uuid}|${live.sn}`;
+      if (live.heartEn) {
+        await connector.setDeviceConfig(connector.targetFromRow(row), {
+          sys: { heart_en: 0 },
+        });
+      }
+      const topic = `${live.mqttPrefix}access_device/v2/event/#`;
+      const brokerKey = `${deviceBroker}|${topic}|${live.uuid}|${live.sn}`;
       const current = mqttByDevice.get(deviceId);
       if (current?.brokerKey === brokerKey && current.client.connected) {
         current.uuid = live.uuid;
@@ -146,10 +160,11 @@ async function refreshMqtt() {
         continue;
       }
       closeMqtt(deviceId);
-      const client = mqtt.connect(live.mqttAddr, {
-        username: live.mqttUsername || undefined,
-        password: live.mqttPassword || undefined,
-        reconnectPeriod: 4000,
+      console.log(
+        `[record-sync] mqtt config ${deviceId} sn=${live.sn} uuid=${live.uuid || "-"} prefix=${live.mqttPrefix || "-"} heart=${live.heartEn} addr=${deviceBroker}`,
+      );
+      const client = mqtt.connect(localMqttUrlForGateMark(), {
+        reconnectPeriod: 2000,
         connectTimeout: 8000,
         clientId: `gatemark-${deviceId}-${Math.random().toString(16).slice(2, 8)}`,
       });
@@ -174,8 +189,8 @@ async function refreshMqtt() {
       client.on("error", (err) => {
         console.warn(`[record-sync] mqtt ${deviceId}: ${err.message}`);
       });
-      client.on("message", (_topic, buf) => {
-        void handleMqttMessage(binding, buf);
+      client.on("message", (msgTopic, buf) => {
+        void handleMqttMessage(binding, buf, msgTopic);
       });
     } catch (err) {
       closeMqtt(deviceId);
@@ -189,15 +204,26 @@ async function refreshMqtt() {
   }
 }
 
-async function handleMqttMessage(binding: MqttBinding, buf: Buffer) {
+async function handleMqttMessage(
+  binding: MqttBinding,
+  buf: Buffer,
+  msgTopic = "",
+) {
   let payload: Record<string, unknown>;
   try {
     payload = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
   } catch {
+    console.warn(`[record-sync] mqtt non-json ${binding.deviceId} topic=${msgTopic}`);
     return;
   }
   const uuid = payload.uuid != null ? String(payload.uuid) : "";
-  if (binding.uuid && uuid && uuid !== binding.uuid) return;
+  if (binding.uuid && uuid && uuid !== binding.uuid) {
+    console.warn(`[record-sync] mqtt uuid mismatch for ${binding.deviceId}`);
+    return;
+  }
+  if (!msgTopic.endsWith("/access") && msgTopic !== "access") {
+    return;
+  }
 
   const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [
     binding.deviceId,
