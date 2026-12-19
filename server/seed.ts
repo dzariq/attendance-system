@@ -15,15 +15,14 @@ export async function seedIfEmpty() {
     "SELECT COUNT(*)::int as c FROM students",
   );
   const count = Number(countRows[0]?.c ?? 0);
-
-  if (count > 0) {
-    return { seeded: false, message: "Database already seeded — skipping." };
-  }
+  const alreadySeeded = count > 0;
 
   const now = nowIso();
 
   // Physical VF105 running DejaOS access sample on :8080 (NOT wiki Vbar :8060).
   // Cloud agents cannot reach 192.168.0.250 — smoke-test from Mac on the LAN.
+  // A class owns at most one device (devices_one_class), so only the gate VF105
+  // is bound to the default class. The simulator stays unassigned.
   const devices = [
     {
       id: "dev_vf105_gate",
@@ -31,6 +30,8 @@ export async function seedIfEmpty() {
       lan_host: "192.168.0.250",
       port: 8080,
       site_id: "campus-lan",
+      school_id: DEFAULT_SCHOOL_ID,
+      class_id: DEFAULT_CLASS_ID,
       device_key: sampleDeviceKey("vf105"),
       api_password: "password",
     },
@@ -40,6 +41,8 @@ export async function seedIfEmpty() {
       lan_host: "127.0.0.1",
       port: 8080,
       site_id: "block-b",
+      school_id: DEFAULT_SCHOOL_ID,
+      class_id: null as string | null,
       device_key: sampleDeviceKey("hall_b"),
       api_password: "password",
     },
@@ -48,15 +51,16 @@ export async function seedIfEmpty() {
   for (const d of devices) {
     await sql(
       `INSERT INTO devices (id, name, lan_host, port, site_id, school_id, class_id, device_key, api_password, status, last_seen_at, sync_state, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'registered', $10, 'idle', $10, $10)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'registered', $10, 'idle', $10, $10)
+       ON CONFLICT (id) DO NOTHING`,
       [
         d.id,
         d.name,
         d.lan_host,
         d.port,
         d.site_id,
-        DEFAULT_SCHOOL_ID,
-        DEFAULT_CLASS_ID,
+        d.school_id,
+        d.class_id,
         d.device_key,
         d.api_password,
         now,
@@ -115,7 +119,8 @@ export async function seedIfEmpty() {
   for (const s of students) {
     await sql(
       `INSERT INTO students (id, user_id, name, school_id, class_id, class_name, device_id, status, face_enrolled, passcode_enrolled, passcode, created_at, updated_at)
-       VALUES ($1, $1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $10)`,
+       VALUES ($1, $1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $10)
+       ON CONFLICT (id) DO NOTHING`,
       [
         s.id,
         s.name,
@@ -134,7 +139,8 @@ export async function seedIfEmpty() {
   const sessionId = "ses_morning_gate";
   await sql(
     `INSERT INTO attendance_sessions (id, title, class_id, class_name, site_id, device_id, status, opened_at, closed_at)
-     VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, NULL)`,
+     VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, NULL)
+     ON CONFLICT (id) DO NOTHING`,
     [
       sessionId,
       "Morning gate check-in",
@@ -145,6 +151,10 @@ export async function seedIfEmpty() {
       now,
     ],
   );
+
+  if (alreadySeeded) {
+    return { seeded: false, message: "Database already seeded — skipping." };
+  }
 
   return {
     seeded: true,
