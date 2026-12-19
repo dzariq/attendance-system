@@ -110,6 +110,7 @@ export default function Classes() {
           <h1>Classes</h1>
           <p>
             Create and edit classes under a school. Each class owns one VF
+            device. Start and end a GateMark-local session for that class
             device. Showing classes for {schoolName}.
           </p>
         </div>
@@ -181,12 +182,14 @@ export default function Classes() {
               <th>Class</th>
               <th>School</th>
               <th>Device</th>
+              <th>Session</th>
               <th>Actions</th>
             </tr>
           </thead>
           <tbody>
             {classes.map((row) => {
               const school = schools.find((s) => s.id === row.schoolId);
+              const sessionOpen = row.sessionStatus === "open";
               return (
                 <tr key={row.id}>
                   <td>
@@ -219,6 +222,47 @@ export default function Classes() {
                         Register a VF device first.
                       </div>
                     )}
+                  </td>
+                  <td>
+                    <span className={`badge ${sessionOpen ? "ok" : "muted"}`}>
+                      {sessionOpen ? "open" : "none"}
+                    </span>
+                    <div className="row-actions" style={{ marginTop: "0.4rem" }}>
+                      <button
+                        className="btn btn-primary"
+                        type="button"
+                        disabled={sessionOpen || !row.deviceId}
+                        onClick={async () => {
+                          setError(null);
+                          try {
+                            await api.startClassSession(row.id);
+                            setFlash(`Started session for ${row.name}.`);
+                            await load();
+                          } catch (err) {
+                            setError(String((err as Error).message));
+                          }
+                        }}
+                      >
+                        Start session
+                      </button>
+                      <button
+                        className="btn btn-secondary"
+                        type="button"
+                        disabled={!sessionOpen}
+                        onClick={async () => {
+                          setError(null);
+                          try {
+                            await api.endClassSession(row.id);
+                            setFlash(`Ended session for ${row.name}.`);
+                            await load();
+                          } catch (err) {
+                            setError(String((err as Error).message));
+                          }
+                        }}
+                      >
+                        End session
+                      </button>
+                    </div>
                   </td>
                   <td>
                     <div className="row-actions">

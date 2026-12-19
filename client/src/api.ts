@@ -32,6 +32,9 @@ export type ClassRow = {
   code: string | null;
   deviceId?: string | null;
   deviceName?: string | null;
+  sessionId?: string | null;
+  sessionStatus?: "open" | "none";
+  sessionOpenedAt?: string | null;
 };
 
 export type Student = {
@@ -130,6 +133,16 @@ export const api = {
   deleteClass: (id: string) =>
     request<{ classId: string; deleted: boolean }>(`/classes/${id}`, {
       method: "DELETE",
+    }),
+  startClassSession: (id: string) =>
+    request<ClassRow>(`/classes/${id}/sessions/start`, {
+      method: "POST",
+      body: "{}",
+    }),
+  endClassSession: (id: string) =>
+    request<ClassRow>(`/classes/${id}/sessions/end`, {
+      method: "POST",
+      body: "{}",
     }),
 
   listStudents: (qs?: Record<string, string | undefined>) =>

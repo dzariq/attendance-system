@@ -101,14 +101,38 @@ function rowSession(r: Record<string, unknown>) {
 async function findOpenSession(deviceId?: string | null) {
   if (deviceId) {
     const specific = await sql(
-      `SELECT * FROM attendance_sessions WHERE status = 'open' AND (device_id = $1 OR device_id IS NULL)
+      `SELECT * FROM attendance_sessions
+       WHERE status = 'open' AND device_id = $1
        ORDER BY opened_at DESC LIMIT 1`,
       [deviceId],
     );
     if (specific[0]) return specific[0];
+    const device = await sql(`SELECT class_id FROM devices WHERE id = $1`, [
+      deviceId,
+    ]);
+    if (device[0]?.class_id) {
+      const byClass = await sql(
+        `SELECT * FROM attendance_sessions
+         WHERE status = 'open' AND class_id = $1
+         ORDER BY opened_at DESC LIMIT 1`,
+        [device[0].class_id],
+      );
+      if (byClass[0]) return byClass[0];
+    }
+    return undefined;
   }
   const rows = await sql(
     `SELECT * FROM attendance_sessions WHERE status = 'open' ORDER BY opened_at DESC LIMIT 1`,
+  );
+  return rows[0];
+}
+
+async function openClassSession(classId: string) {
+  const rows = await sql(
+    `SELECT * FROM attendance_sessions
+     WHERE status = 'open' AND class_id = $1
+     ORDER BY opened_at DESC LIMIT 1`,
+    [classId],
   );
   return rows[0];
 }
@@ -177,6 +201,7 @@ api.post("/schools", async (req, res) => {
 });
 
 function rowClass(r: Record<string, unknown>) {
+  const sessionOpen = Boolean(r.session_id);
   return {
     id: r.id,
     schoolId: r.school_id,
@@ -184,19 +209,24 @@ function rowClass(r: Record<string, unknown>) {
     code: r.code,
     deviceId: r.device_id ?? null,
     deviceName: r.device_name ?? null,
+    sessionId: r.session_id ?? null,
+    sessionStatus: sessionOpen ? "open" : "none",
+    sessionOpenedAt: r.session_opened_at ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
 }
 
+const CLASS_SELECT = `
+  SELECT c.*, d.id as device_id, d.name as device_name,
+         sess.id as session_id, sess.opened_at as session_opened_at
+  FROM classes c
+  LEFT JOIN devices d ON d.class_id = c.id
+  LEFT JOIN attendance_sessions sess
+    ON sess.class_id = c.id AND sess.status = 'open'`;
+
 async function loadClass(classId: string) {
-  const rows = await sql(
-    `SELECT c.*, d.id as device_id, d.name as device_name
-     FROM classes c
-     LEFT JOIN devices d ON d.class_id = c.id
-     WHERE c.id = $1`,
-    [classId],
-  );
+  const rows = await sql(`${CLASS_SELECT} WHERE c.id = $1`, [classId]);
   return rows[0];
 }
 
@@ -256,20 +286,10 @@ async function assignDeviceToClass(classId: string, deviceId: string | null) {
 api.get("/classes", async (req, res) => {
   const schoolId = req.query.schoolId ? String(req.query.schoolId) : "";
   const rows = schoolId
-    ? await sql(
-        `SELECT c.*, d.id as device_id, d.name as device_name
-         FROM classes c
-         LEFT JOIN devices d ON d.class_id = c.id
-         WHERE c.school_id = $1
-         ORDER BY c.name`,
-        [schoolId],
-      )
-    : await sql(
-        `SELECT c.*, d.id as device_id, d.name as device_name
-         FROM classes c
-         LEFT JOIN devices d ON d.class_id = c.id
-         ORDER BY c.name`,
-      );
+    ? await sql(`${CLASS_SELECT} WHERE c.school_id = $1 ORDER BY c.name`, [
+        schoolId,
+      ])
+    : await sql(`${CLASS_SELECT} ORDER BY c.name`);
   res.json({ classes: rows.map(rowClass) });
 });
 
@@ -325,6 +345,10 @@ api.patch("/classes/:classId", async (req, res) => {
       String(name),
     );
   }
+  await sql(
+    `UPDATE attendance_sessions SET class_name=$1, school_id=$2 WHERE class_id=$3 AND status='open'`,
+    [name, schoolId, existing.id],
+  );
   res.json(rowClass(await loadClass(String(existing.id))));
 });
 
@@ -363,7 +387,64 @@ api.post("/classes/:classId/device", async (req, res) => {
   if ("error" in result) {
     return res.status(result.status ?? 400).json({ error: result.error });
   }
-  res.json(rowClass(result.klass));
+  await sql(
+    `UPDATE attendance_sessions SET device_id=$1 WHERE class_id=$2 AND status='open'`,
+    [deviceId, req.params.classId],
+  );
+  res.json(rowClass(await loadClass(String(req.params.classId))));
+});
+
+api.post("/classes/:classId/sessions/start", async (req, res) => {
+  const classId = String(req.params.classId);
+  const klass = await loadClass(classId);
+  if (!klass) return res.status(404).json({ error: "Class not found" });
+  if (!klass.device_id) {
+    return res.status(400).json({
+      error: "Assign a VF device to this class before starting a session.",
+    });
+  }
+  const existing = await openClassSession(classId);
+  if (existing) {
+    return res.status(409).json({
+      error: "This class already has an open session.",
+      session: rowSession(existing),
+    });
+  }
+  const id = `ses_${nanoid(10)}`;
+  const now = nowIso();
+  const title =
+    String(req.body?.title || "").trim() || `${klass.name} session`;
+  await sql(
+    `INSERT INTO attendance_sessions (id, title, class_id, class_name, school_id, site_id, device_id, status, opened_at, closed_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'open', $8, NULL)`,
+    [
+      id,
+      title,
+      classId,
+      klass.name,
+      klass.school_id,
+      null,
+      klass.device_id,
+      now,
+    ],
+  );
+  res.status(201).json(rowClass(await loadClass(classId)));
+});
+
+api.post("/classes/:classId/sessions/end", async (req, res) => {
+  const classId = String(req.params.classId);
+  const klass = await classRow(classId);
+  if (!klass) return res.status(404).json({ error: "Class not found" });
+  const existing = await openClassSession(classId);
+  if (!existing) {
+    return res.status(409).json({ error: "This class has no open session." });
+  }
+  const now = nowIso();
+  await sql(
+    `UPDATE attendance_sessions SET status='closed', closed_at=$1 WHERE id=$2`,
+    [now, existing.id],
+  );
+  res.json(rowClass(await loadClass(classId)));
 });
 
 api.get("/devices", async (req, res) => {
@@ -1041,13 +1122,14 @@ api.post("/attendance/sessions", async (req, res) => {
   const id = `ses_${nanoid(10)}`;
   const now = nowIso();
   await sql(
-    `INSERT INTO attendance_sessions (id, title, class_id, class_name, site_id, device_id, status, opened_at, closed_at)
-     VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, NULL)`,
+    `INSERT INTO attendance_sessions (id, title, class_id, class_name, school_id, site_id, device_id, status, opened_at, closed_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'open', $8, NULL)`,
     [
       id,
       title,
       classId ?? null,
       className ?? null,
+      req.body?.schoolId ?? null,
       siteId ?? null,
       deviceId ?? null,
       now,
@@ -1084,7 +1166,7 @@ api.get("/classes/:classId/attendance", async (req, res) => {
     );
     session = sessionRows[0];
   } else {
-    session = await findOpenSession();
+    session = await openClassSession(classId);
   }
 
   const students = await sql(
