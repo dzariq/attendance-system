@@ -6,6 +6,7 @@ import Devices from "./pages/Devices";
 import Sessions from "./pages/Sessions";
 import Simulator from "./pages/Simulator";
 import Schools from "./pages/Schools";
+import Classes from "./pages/Classes";
 import { useTenant } from "./tenant";
 
 function ScopeBar() {
@@ -82,6 +83,12 @@ export default function App() {
             Schools
           </NavLink>
           <NavLink
+            to="/classes"
+            className={({ isActive }) => (isActive ? "active" : undefined)}
+          >
+            Classes
+          </NavLink>
+          <NavLink
             to="/students"
             className={({ isActive }) => (isActive ? "active" : undefined)}
           >
@@ -117,6 +124,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/schools" element={<Schools />} />
+        <Route path="/classes" element={<Classes />} />
         <Route path="/students" element={<Students />} />
         <Route path="/attendance" element={<Attendance />} />
         <Route path="/devices" element={<Devices />} />

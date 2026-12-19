@@ -30,6 +30,8 @@ export type ClassRow = {
   schoolId: string;
   name: string;
   code: string | null;
+  deviceId?: string | null;
+  deviceName?: string | null;
 };
 
 export type Student = {
@@ -112,6 +114,23 @@ export const api = {
     id?: string;
   }) =>
     request<ClassRow>("/classes", { method: "POST", body: JSON.stringify(body) }),
+  updateClass: (
+    id: string,
+    body: { name?: string; code?: string; schoolId?: string },
+  ) =>
+    request<ClassRow>(`/classes/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  assignClassDevice: (id: string, deviceId: string | null) =>
+    request<ClassRow>(`/classes/${id}/device`, {
+      method: "POST",
+      body: JSON.stringify({ deviceId }),
+    }),
+  deleteClass: (id: string) =>
+    request<{ classId: string; deleted: boolean }>(`/classes/${id}`, {
+      method: "DELETE",
+    }),
 
   listStudents: (qs?: Record<string, string | undefined>) =>
     request<{ students: Student[] }>(withQuery("/students", qs)),
@@ -163,8 +182,8 @@ export const api = {
     lanHost: string;
     port?: number;
     siteId?: string;
-    schoolId: string;
-    classId: string;
+    schoolId?: string;
+    classId?: string;
     deviceKey?: string;
     apiPassword?: string;
   }) =>

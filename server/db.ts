@@ -48,9 +48,6 @@ async function startLocal(): Promise<PGlite> {
         await tx.query("insert into schema_migrations (name) values ($1)", [file]);
       });
     }
-    // Existing local DBs already applied 001/002; re-run idempotent tenant backfill.
-    const tenantSql = await readFile("migrations/003_multi_tenant.sql", "utf8").catch(() => "");
-    if (tenantSql) await db.exec(tenantSql);
     return db;
   } catch (error) {
     // Close it so the next query's retry is the only PGlite open on the folder.

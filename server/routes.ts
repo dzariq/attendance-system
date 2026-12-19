@@ -176,23 +176,101 @@ api.post("/schools", async (req, res) => {
   });
 });
 
+function rowClass(r: Record<string, unknown>) {
+  return {
+    id: r.id,
+    schoolId: r.school_id,
+    name: r.name,
+    code: r.code,
+    deviceId: r.device_id ?? null,
+    deviceName: r.device_name ?? null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+async function loadClass(classId: string) {
+  const rows = await sql(
+    `SELECT c.*, d.id as device_id, d.name as device_name
+     FROM classes c
+     LEFT JOIN devices d ON d.class_id = c.id
+     WHERE c.id = $1`,
+    [classId],
+  );
+  return rows[0];
+}
+
+async function stampDeviceScope(
+  deviceId: string,
+  schoolId: string | null,
+  classId: string | null,
+  className: string | null,
+) {
+  const now = nowIso();
+  await sql(
+    `UPDATE devices SET school_id=$1, class_id=$2, updated_at=$3 WHERE id=$4`,
+    [schoolId, classId, now, deviceId],
+  );
+  await sql(
+    `UPDATE students
+     SET school_id=$1, class_id=$2, class_name=$3, updated_at=$4
+     WHERE device_id=$5`,
+    [schoolId, classId, className, now, deviceId],
+  );
+  await sql(
+    `UPDATE punches SET school_id=$1, class_id=$2 WHERE device_id=$3`,
+    [schoolId, classId, deviceId],
+  );
+}
+
+async function assignDeviceToClass(classId: string, deviceId: string | null) {
+  const klass = await classRow(classId);
+  if (!klass) return { error: "Class not found" as const, status: 404 };
+  const current = await sql(`SELECT * FROM devices WHERE class_id = $1`, [
+    classId,
+  ]);
+  if (!deviceId) {
+    if (current[0]) {
+      await stampDeviceScope(String(current[0].id), null, null, null);
+    }
+    return { klass: await loadClass(classId) };
+  }
+  const deviceRows = await sql(`SELECT * FROM devices WHERE id = $1`, [deviceId]);
+  const device = deviceRows[0];
+  if (!device) return { error: "Device not found" as const, status: 404 };
+  if (current[0] && String(current[0].id) !== deviceId) {
+    await stampDeviceScope(String(current[0].id), null, null, null);
+  }
+  if (device.class_id && String(device.class_id) !== classId) {
+    await stampDeviceScope(deviceId, null, null, null);
+  }
+  await stampDeviceScope(
+    deviceId,
+    String(klass.school_id),
+    classId,
+    String(klass.name),
+  );
+  return { klass: await loadClass(classId) };
+}
+
 api.get("/classes", async (req, res) => {
   const schoolId = req.query.schoolId ? String(req.query.schoolId) : "";
   const rows = schoolId
-    ? await sql(`SELECT * FROM classes WHERE school_id = $1 ORDER BY name`, [
-        schoolId,
-      ])
-    : await sql(`SELECT * FROM classes ORDER BY name`);
-  res.json({
-    classes: rows.map((r) => ({
-      id: r.id,
-      schoolId: r.school_id,
-      name: r.name,
-      code: r.code,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    })),
-  });
+    ? await sql(
+        `SELECT c.*, d.id as device_id, d.name as device_name
+         FROM classes c
+         LEFT JOIN devices d ON d.class_id = c.id
+         WHERE c.school_id = $1
+         ORDER BY c.name`,
+        [schoolId],
+      )
+    : await sql(
+        `SELECT c.*, d.id as device_id, d.name as device_name
+         FROM classes c
+         LEFT JOIN devices d ON d.class_id = c.id
+         ORDER BY c.name`,
+      );
+  res.json({ classes: rows.map(rowClass) });
 });
 
 api.post("/classes", async (req, res) => {
@@ -211,15 +289,81 @@ api.post("/classes", async (req, res) => {
      VALUES ($1, $2, $3, $4, $5, $5)`,
     [id, schoolId, name, code, now],
   );
-  const rows = await sql(`SELECT * FROM classes WHERE id = $1`, [id]);
-  res.status(201).json({
-    id: rows[0].id,
-    schoolId: rows[0].school_id,
-    name: rows[0].name,
-    code: rows[0].code,
-    createdAt: rows[0].created_at,
-    updatedAt: rows[0].updated_at,
-  });
+  const created = await loadClass(id);
+  res.status(201).json(rowClass(created));
+});
+
+api.patch("/classes/:classId", async (req, res) => {
+  const existing = await classRow(String(req.params.classId));
+  if (!existing) return res.status(404).json({ error: "Class not found" });
+  const name =
+    req.body?.name !== undefined ? String(req.body.name).trim() : existing.name;
+  const code =
+    req.body?.code !== undefined
+      ? String(req.body.code || "").trim() || null
+      : existing.code;
+  const schoolId =
+    req.body?.schoolId !== undefined
+      ? String(req.body.schoolId).trim()
+      : String(existing.school_id);
+  if (!name) return res.status(400).json({ error: "name is required" });
+  const school = await sql(`SELECT id FROM schools WHERE id = $1`, [schoolId]);
+  if (!school[0]) return res.status(404).json({ error: "School not found" });
+  const now = nowIso();
+  await sql(
+    `UPDATE classes SET school_id=$1, name=$2, code=$3, updated_at=$4 WHERE id=$5`,
+    [schoolId, name, code, now, existing.id],
+  );
+  const bound = await sql(`SELECT id FROM devices WHERE class_id = $1`, [
+    existing.id,
+  ]);
+  if (bound[0]) {
+    await stampDeviceScope(
+      String(bound[0].id),
+      schoolId,
+      String(existing.id),
+      String(name),
+    );
+  }
+  res.json(rowClass(await loadClass(String(existing.id))));
+});
+
+api.delete("/classes/:classId", async (req, res) => {
+  const classId = String(req.params.classId);
+  const existing = await classRow(classId);
+  if (!existing) return res.status(404).json({ error: "Class not found" });
+  const bound = await sql(`SELECT id FROM devices WHERE class_id = $1`, [classId]);
+  if (bound[0]) {
+    return res.status(409).json({
+      error: "Unassign the class device before deleting this class.",
+    });
+  }
+  const students = await sql(
+    `SELECT id FROM students WHERE class_id = $1 LIMIT 1`,
+    [classId],
+  );
+  if (students[0]) {
+    return res.status(409).json({
+      error: "This class still has students. Move or delete them first.",
+    });
+  }
+  await sql(`DELETE FROM classes WHERE id = $1`, [classId]);
+  res.json({ classId, deleted: true });
+});
+
+api.post("/classes/:classId/device", async (req, res) => {
+  const deviceId =
+    req.body?.deviceId === null || req.body?.deviceId === ""
+      ? null
+      : String(req.body?.deviceId || "").trim() || null;
+  if (req.body?.deviceId === undefined) {
+    return res.status(400).json({ error: "deviceId is required (or null to unassign)" });
+  }
+  const result = await assignDeviceToClass(String(req.params.classId), deviceId);
+  if ("error" in result) {
+    return res.status(result.status ?? 400).json({ error: result.error });
+  }
+  res.json(rowClass(result.klass));
 });
 
 api.get("/devices", async (req, res) => {
@@ -280,17 +424,27 @@ api.post("/devices", async (req, res) => {
     siteId,
     deviceKey,
     apiPassword = "password",
-    schoolId = DEFAULT_SCHOOL_ID,
+    schoolId,
     classId,
   } = req.body ?? {};
   if (!name || !lanHost) {
     return res.status(400).json({ error: "name and lanHost are required" });
   }
-  if (!classId) {
-    return res.status(400).json({ error: "schoolId and classId are required" });
+  if (classId) {
+    const bound = await resolveClassBinding(
+      String(schoolId || ""),
+      String(classId),
+    );
+    if ("error" in bound) return res.status(400).json({ error: bound.error });
+    const taken = await sql(`SELECT id FROM devices WHERE class_id = $1`, [
+      classId,
+    ]);
+    if (taken[0]) {
+      return res.status(409).json({
+        error: "That class already owns a device. Assign from Classes.",
+      });
+    }
   }
-  const bound = await resolveClassBinding(String(schoolId), String(classId));
-  if ("error" in bound) return res.status(400).json({ error: bound.error });
   const id = req.body.id || `dev_${nanoid(8)}`;
   const now = nowIso();
   await sql(
@@ -302,8 +456,8 @@ api.post("/devices", async (req, res) => {
       lanHost,
       port,
       siteId ?? null,
-      String(schoolId),
-      String(classId),
+      classId ? String(schoolId) : schoolId ? String(schoolId) : null,
+      classId ? String(classId) : null,
       deviceKey ?? null,
       apiPassword ?? null,
       now,
@@ -336,6 +490,15 @@ api.patch("/devices/:deviceId", async (req, res) => {
   if (schoolId && classId) {
     const bound = await resolveClassBinding(String(schoolId), String(classId));
     if ("error" in bound) return res.status(400).json({ error: bound.error });
+    const taken = await sql(
+      `SELECT id FROM devices WHERE class_id = $1 AND id != $2`,
+      [classId, req.params.deviceId],
+    );
+    if (taken[0]) {
+      return res.status(409).json({
+        error: "That class already owns a device. Assign from Classes.",
+      });
+    }
   }
   if (req.body.apiPassword !== undefined) {
     connector.clearDeviceTokens(String(req.params.deviceId));

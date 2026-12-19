@@ -21,7 +21,7 @@ export async function ensureDefaultTenant() {
     `UPDATE devices
      SET school_id = COALESCE(school_id, $1),
          class_id = COALESCE(class_id, $2)
-     WHERE school_id IS NULL OR class_id IS NULL`,
+     WHERE id = 'dev_vf105_gate' AND (school_id IS NULL OR class_id IS NULL)`,
     [DEFAULT_SCHOOL_ID, DEFAULT_CLASS_ID],
   );
   await sql(

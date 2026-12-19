@@ -34,10 +34,11 @@ Local data uses PGlite in `.pglite/` (Postgres when `DATABASE_URL` is set). Seed
 | Page | Path | What it does |
 |------|------|----------------|
 | Home | `/` | Brand hero + entry CTAs |
-| Schools | `/schools` | Add schools (tenants) and classes |
+| Schools | `/schools` | Add schools (tenants) |
+| Classes | `/classes` | Create/edit classes under a school; assign one VF device to a class |
 | Students | `/students` | Pull users from VF105; Delete removes person on GateMark and device |
 | Attendance | `/attendance` | List/filter punches; void corrections |
-| Devices | `/devices` | Register LAN host:8080 bound to a school class; bootstrap / config / ping / pull records |
+| Devices | `/devices` | Register LAN host:8080; assign to a class from Classes; bootstrap / config / ping / pull records |
 | Sessions | `/sessions` | Open/close attendance windows |
 | Simulator | `/simulator` | Fire a face/passcode recognition into the webhook |
 
@@ -124,4 +125,5 @@ Webhook `deviceKey` must match the key stored for that device (set at registrati
 - Enrollment never creates attendance rows; punches never enroll.
 - Dedupes by `deviceId:personId:second:modality` plus a 90s same-student/device window.
 - Header School / Class / Device scope filters Students, Attendance, and Devices. Sessions stay GateMark-local.
+- A class owns one VF device. Assign that device on Classes.
 - People are created on the VF105 only. GateMark Students stays Pull users + Delete.

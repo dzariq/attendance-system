@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { api, type ClassRow, type School } from "../api";
 import { useTenant } from "../tenant";
 
@@ -7,11 +8,6 @@ export default function Schools() {
   const [schools, setSchools] = useState<School[]>([]);
   const [classes, setClasses] = useState<ClassRow[]>([]);
   const [schoolName, setSchoolName] = useState("");
-  const [classForm, setClassForm] = useState({
-    schoolId: "",
-    name: "",
-    code: "",
-  });
   const [flash, setFlash] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -19,10 +15,6 @@ export default function Schools() {
     const [s, c] = await Promise.all([api.listSchools(), api.listClasses()]);
     setSchools(s.schools);
     setClasses(c.classes);
-    setClassForm((f) => ({
-      ...f,
-      schoolId: f.schoolId || s.schools[0]?.id || "",
-    }));
     await tenant.refresh();
   }
 
@@ -44,31 +36,14 @@ export default function Schools() {
     }
   }
 
-  async function onCreateClass(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    try {
-      const created = await api.createClass({
-        schoolId: classForm.schoolId,
-        name: classForm.name.trim(),
-        code: classForm.code.trim() || undefined,
-      });
-      setClassForm({ ...classForm, name: "", code: "" });
-      setFlash(`Added class ${created.name}.`);
-      await load();
-    } catch (err) {
-      setError(String((err as Error).message));
-    }
-  }
-
   return (
     <main className="page">
       <div className="section-head">
         <div>
           <h1>Schools</h1>
           <p>
-            Each school is a tenant. Classes belong to one school. Bind a VF
-            device to one class on Devices.
+            Each school is a tenant. Create classes and assign a VF device on{" "}
+            <Link to="/classes">Classes</Link>.
           </p>
         </div>
       </div>
@@ -91,54 +66,6 @@ export default function Schools() {
         </div>
         <button className="btn btn-primary" type="submit">
           Add school
-        </button>
-      </form>
-
-      <form className="panel" onSubmit={onCreateClass}>
-        <h2>Add class</h2>
-        <div className="form-grid">
-          <div className="field">
-            <label htmlFor="class-school">School</label>
-            <select
-              id="class-school"
-              required
-              value={classForm.schoolId}
-              onChange={(e) =>
-                setClassForm({ ...classForm, schoolId: e.target.value })
-              }
-            >
-              {schools.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="class-name">Class name</label>
-            <input
-              id="class-name"
-              required
-              value={classForm.name}
-              onChange={(e) =>
-                setClassForm({ ...classForm, name: e.target.value })
-              }
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="class-code">Code</label>
-            <input
-              id="class-code"
-              placeholder="FORM3-A"
-              value={classForm.code}
-              onChange={(e) =>
-                setClassForm({ ...classForm, code: e.target.value })
-              }
-            />
-          </div>
-        </div>
-        <button className="btn btn-primary" type="submit">
-          Add class
         </button>
       </form>
 
