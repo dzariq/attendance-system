@@ -1,4 +1,4 @@
-import { randomInt, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { Router } from "express";
 import { nanoid } from "nanoid";
 import { sql, nowIso } from "./db.js";
@@ -465,26 +465,11 @@ api.get("/students/:studentId", async (req, res) => {
   res.json(rowStudent(row));
 });
 
-api.post("/students", async (req, res) => {
-  const { name, classId, className, id } = req.body ?? {};
-  if (!name) return res.status(400).json({ error: "name is required" });
-  const studentId = id || `STU${nanoid(8).toUpperCase()}`;
-  const now = nowIso();
-  try {
-    await sql(
-      `INSERT INTO students (id, name, class_id, class_name, status, face_enrolled, passcode_enrolled, passcode, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, 'active', 0, 0, NULL, $5, $5)`,
-      [studentId, name, classId ?? null, className ?? null, now],
-    );
-  } catch (err) {
-    const code = (err as { code?: string })?.code;
-    if (code === "23505") {
-      return res.status(409).json({ error: "Student id already exists" });
-    }
-    throw err;
-  }
-  const rows = await sql(`SELECT * FROM students WHERE id = $1`, [studentId]);
-  res.status(201).json(rowStudent(rows[0]));
+api.post("/students", (_req, res) => {
+  res.status(405).json({
+    error:
+      "People are created on the VF105. Use Devices/Students → Pull users after enrolling on the device.",
+  });
 });
 
 api.patch("/students/:studentId", async (req, res) => {
@@ -529,51 +514,64 @@ api.delete("/students/:studentId", async (req, res) => {
     return res.json({ studentId, status: "inactive", deleted: false });
   }
 
-  const fromDevice =
-    req.query.fromDevice !== "0" &&
-    req.query.fromDevice !== "false" &&
-    req.body?.fromDevice !== false;
+  const devices = (
+    await loadActiveDevices(
+      Array.isArray(req.body?.deviceIds) ? req.body.deviceIds : undefined,
+    )
+  ).filter((d) => String(d.lan_host) !== "127.0.0.1");
+
+  if (devices.length === 0) {
+    return res.status(502).json({
+      error:
+        "No VF105 device available to delete this person. Register the terminal, then retry Delete.",
+    });
+  }
 
   const deviceResults: {
     deviceId: string;
     ok: boolean;
     message: string;
+    authFailed?: boolean;
   }[] = [];
-  if (fromDevice) {
-    const devices = await loadActiveDevices(
-      Array.isArray(req.body?.deviceIds) ? req.body.deviceIds : undefined,
+  for (const device of devices) {
+    const result = await connector.deletePerson(
+      deviceTarget(device),
+      studentId,
     );
-    for (const device of devices) {
-      const result = await connector.deletePerson(
-        deviceTarget(device),
-        studentId,
-      );
-      deviceResults.push({
-        deviceId: String(device.id),
-        ok: result.ok,
-        message: result.message,
-      });
-    }
+    deviceResults.push({
+      deviceId: String(device.id),
+      ok: result.ok,
+      message: result.message,
+      authFailed: result.authFailed,
+    });
+  }
+
+  const deviceFailed = deviceResults.filter((d) => !d.ok);
+  if (deviceFailed.length > 0) {
+    const status = deviceFailed.some((d) => d.authFailed) ? 401 : 502;
+    return res.status(status).json({
+      studentId,
+      deleted: false,
+      deviceResults,
+      error: `VF105 delete failed; student kept in GateMark. ${deviceFailed
+        .map((d) => `${d.deviceId}: ${d.message}`)
+        .join("; ")}`,
+      message: `VF105 delete failed; student kept in GateMark. ${deviceFailed
+        .map((d) => `${d.deviceId}: ${d.message}`)
+        .join("; ")}`,
+    });
   }
 
   // Punches reference students — clear them so the roster row can go.
   await sql(`DELETE FROM punches WHERE student_id = $1`, [studentId]);
   await sql(`DELETE FROM students WHERE id = $1`, [studentId]);
 
-  const deviceFailed = deviceResults.filter((d) => !d.ok);
   res.json({
     studentId,
     deleted: true,
-    fromDevice,
+    fromDevice: true,
     deviceResults,
-    message:
-      deviceFailed.length > 0
-        ? `Deleted ${studentId} from GateMark; ${deviceFailed.length} device(s) failed: ${deviceFailed
-            .map((d) => `${d.deviceId}: ${d.message}`)
-            .join("; ")}`
-        : fromDevice
-          ? `Deleted ${studentId} from GateMark and ${deviceResults.length} device(s)`
-          : `Deleted ${studentId} from GateMark`,
+    message: `Deleted ${studentId} from GateMark and ${deviceResults.length} VF105 device(s)`,
   });
 });
 
@@ -594,130 +592,32 @@ api.get("/students/:studentId/enrollment", async (req, res) => {
   });
 });
 
-api.post("/students/:studentId/enrollment/face", async (req, res) => {
-  const studentRows = await sql(`SELECT * FROM students WHERE id = $1`, [
-    req.params.studentId,
-  ]);
-  const student = studentRows[0];
-  if (!student) return res.status(404).json({ error: "Student not found" });
-  if (student.face_enrolled && !req.body?.replace) {
-    return res.status(409).json({ error: "Already enrolled; pass replace:true" });
-  }
-  const photoBase64 =
-    typeof req.body?.photoBase64 === "string" ? req.body.photoBase64 : undefined;
-  const devices = await loadActiveDevices(req.body?.deviceIds);
-
-  const deviceResults = [];
-  let anyOk = false;
-  for (const device of devices) {
-    const result = await connector.enrollFace(
-      deviceTarget(device),
-      String(student.id),
-      String(student.name),
-      photoBase64,
-    );
-    if (result.ok) anyOk = true;
-    deviceResults.push({
-      deviceId: device.id,
-      status: result.ok ? "enrolled" : "failed",
-      employeeNumber: student.id,
-      connector: result,
-    });
-  }
-
-  if (anyOk) {
-    await sql(`UPDATE students SET face_enrolled=1, updated_at=$1 WHERE id=$2`, [
-      nowIso(),
-      student.id,
-    ]);
-  }
-
-  res.status(anyOk ? 201 : 502).json({
-    studentId: student.id,
-    modality: "face",
-    deviceResults,
+api.post("/students/:studentId/enrollment/face", (_req, res) => {
+  res.status(405).json({
+    error:
+      "Enroll face on the VF105, then Pull users. GateMark does not create people.",
   });
 });
 
-api.delete("/students/:studentId/enrollment/face", async (req, res) => {
-  const studentRows = await sql(`SELECT * FROM students WHERE id = $1`, [
-    req.params.studentId,
-  ]);
-  const student = studentRows[0];
-  if (!student) return res.status(404).json({ error: "Student not found" });
-  const devices = await loadActiveDevices();
-  for (const d of devices) {
-    await connector.deleteFace(deviceTarget(d), String(student.id));
-  }
-  await sql(`UPDATE students SET face_enrolled=0, updated_at=$1 WHERE id=$2`, [
-    nowIso(),
-    student.id,
-  ]);
-  res.json({ studentId: student.id, modality: "face", status: "revoked" });
-});
-
-api.post("/students/:studentId/enrollment/passcode", async (req, res) => {
-  const studentRows = await sql(`SELECT * FROM students WHERE id = $1`, [
-    req.params.studentId,
-  ]);
-  const student = studentRows[0];
-  if (!student) return res.status(404).json({ error: "Student not found" });
-
-  const passcode =
-    typeof req.body?.passcode === "string" && /^\d{6}$/.test(req.body.passcode)
-      ? req.body.passcode
-      : String(randomInt(100000, 1000000));
-
-  const devices = await loadActiveDevices(req.body?.deviceIds);
-
-  const deviceResults = [];
-  let anyOk = false;
-  for (const device of devices) {
-    const result = await connector.syncPasscode(
-      deviceTarget(device),
-      String(student.id),
-      String(student.name),
-      passcode,
-    );
-    if (result.ok) anyOk = true;
-    deviceResults.push({
-      deviceId: device.id,
-      status: result.ok ? "synced" : "failed",
-      userType: 400,
-      connector: result,
-    });
-  }
-
-  if (anyOk) {
-    await sql(
-      `UPDATE students SET passcode_enrolled=1, passcode=$1, updated_at=$2 WHERE id=$3`,
-      [passcode, nowIso(), student.id],
-    );
-  }
-
-  res.status(anyOk ? 201 : 502).json({
-    studentId: student.id,
-    modality: "passcode",
-    passcode: anyOk ? passcode : undefined,
-    deviceResults,
+api.delete("/students/:studentId/enrollment/face", (_req, res) => {
+  res.status(405).json({
+    error:
+      "Change face enrollment on the VF105, then Pull users. Use Delete to remove the person.",
   });
 });
 
-api.delete("/students/:studentId/enrollment/passcode", async (req, res) => {
-  const studentRows = await sql(`SELECT * FROM students WHERE id = $1`, [
-    req.params.studentId,
-  ]);
-  const student = studentRows[0];
-  if (!student) return res.status(404).json({ error: "Student not found" });
-  const devices = await loadActiveDevices();
-  for (const d of devices) {
-    await connector.revokePasscode(deviceTarget(d), String(student.id));
-  }
-  await sql(
-    `UPDATE students SET passcode_enrolled=0, passcode=NULL, updated_at=$1 WHERE id=$2`,
-    [nowIso(), student.id],
-  );
-  res.json({ studentId: student.id, modality: "passcode", status: "revoked" });
+api.post("/students/:studentId/enrollment/passcode", (_req, res) => {
+  res.status(405).json({
+    error:
+      "Issue passcodes on the VF105, then Pull users. GateMark does not create people.",
+  });
+});
+
+api.delete("/students/:studentId/enrollment/passcode", (_req, res) => {
+  res.status(405).json({
+    error:
+      "Change passcodes on the VF105, then Pull users. Use Delete to remove the person.",
+  });
 });
 
 async function loadActiveDevices(deviceIds?: string[]) {

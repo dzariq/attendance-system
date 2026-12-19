@@ -34,7 +34,7 @@ if (fs.existsSync(distDir)) {
   });
 }
 
-app.listen(PORT, () => {
-  console.log(`Device Attendance API listening on http://localhost:${PORT}`);
-  console.log(`REST base: http://localhost:${PORT}/api/v1`);
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Device Attendance API listening on http://127.0.0.1:${PORT}`);
+  console.log(`REST base: http://127.0.0.1:${PORT}/api/v1`);
 });

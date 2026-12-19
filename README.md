@@ -34,7 +34,7 @@ Local data uses PGlite in `.pglite/` (Postgres when `DATABASE_URL` is set). Seed
 | Page | Path | What it does |
 |------|------|----------------|
 | Home | `/` | Brand hero + entry CTAs |
-| Students | `/students` | CRUD + face/passcode enrollment |
+| Students | `/students` | Pull users from VF105; Delete removes person on GateMark and device |
 | Attendance | `/attendance` | List/filter punches; void corrections |
 | Devices | `/devices` | Register LAN host:8080, bootstrap / config / ping / pull records |
 | Sessions | `/sessions` | Open/close attendance windows |
