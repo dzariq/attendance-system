@@ -246,7 +246,7 @@ export default function Devices() {
                     </button>
                     {d.status !== "disabled" && (
                       <button
-                        className="btn btn-danger"
+                        className="btn btn-ghost"
                         type="button"
                         onClick={() =>
                           run("Device disabled.", () =>
@@ -257,6 +257,27 @@ export default function Devices() {
                         Disable
                       </button>
                     )}
+                    <button
+                      className="btn btn-danger"
+                      type="button"
+                      onClick={async () => {
+                        const ok = window.confirm(
+                          `Delete ${d.name} (${d.id}) from GateMark?\n\nThis removes the device from the list and its local punches. The physical VF105 is unchanged.`,
+                        );
+                        if (!ok) return;
+                        setError(null);
+                        setFlash(null);
+                        try {
+                          const result = await api.deleteDevice(d.id);
+                          setFlash(result.message || "Device deleted.");
+                          await load();
+                        } catch (err) {
+                          setError(String((err as Error).message));
+                        }
+                      }}
+                    >
+                      Delete
+                    </button>
                   </div>
                 </td>
               </tr>

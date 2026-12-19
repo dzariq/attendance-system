@@ -151,7 +151,12 @@ export const api = {
       body: JSON.stringify(body ?? {}),
     }),
   disableDevice: (id: string) =>
-    request(`/devices/${id}`, { method: "DELETE" }),
+    request(`/devices/${id}?soft=1`, { method: "DELETE" }),
+  deleteDevice: (id: string) =>
+    request<{ deviceId: string; deleted: boolean; message?: string }>(
+      `/devices/${id}`,
+      { method: "DELETE", body: "{}" },
+    ),
 
   listPunches: (qs: Record<string, string | undefined>) => {
     const params = new URLSearchParams();

@@ -434,11 +434,33 @@ api.delete("/devices/:deviceId", async (req, res) => {
   ]);
   const row = rows[0];
   if (!row) return res.status(404).json({ error: "Device not found" });
-  await sql(`UPDATE devices SET status='disabled', updated_at=$1 WHERE id=$2`, [
-    nowIso(),
-    row.id,
-  ]);
-  res.json({ deviceId: row.id, status: "disabled" });
+
+  const soft =
+    req.query.soft === "1" ||
+    req.query.soft === "true" ||
+    req.body?.soft === true;
+  if (soft) {
+    await sql(`UPDATE devices SET status='disabled', updated_at=$1 WHERE id=$2`, [
+      nowIso(),
+      row.id,
+    ]);
+    return res.json({ deviceId: row.id, status: "disabled", deleted: false });
+  }
+
+  const deviceId = String(row.id);
+  await sql(`DELETE FROM punches WHERE device_id = $1`, [deviceId]);
+  await sql(
+    `UPDATE attendance_sessions SET device_id=NULL WHERE device_id = $1`,
+    [deviceId],
+  );
+  await sql(`DELETE FROM device_connector_log WHERE device_id = $1`, [deviceId]);
+  await sql(`DELETE FROM devices WHERE id = $1`, [deviceId]);
+  connector.clearDeviceTokens(deviceId);
+  res.json({
+    deviceId,
+    deleted: true,
+    message: `Removed ${row.name} (${deviceId}) from GateMark`,
+  });
 });
 
 api.get("/devices/:deviceId/connector-logs", async (req, res) => {
