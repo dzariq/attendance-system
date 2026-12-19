@@ -5,12 +5,14 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { api } from "./routes.js";
 import { seedIfEmpty } from "./seed.js";
+import { ensureDefaultTenant } from "./tenant.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 8787;
 
 const seedResult = await seedIfEmpty();
 console.log(seedResult.message);
+await ensureDefaultTenant();
 
 const app = express();
 const corsOrigin = process.env.CORS_ORIGIN;

@@ -6,8 +6,10 @@ import {
   type Punch,
   type Student,
 } from "../api";
+import { scopeQuery, useTenant } from "../tenant";
 
 export default function Simulator() {
+  const tenant = useTenant();
   const [students, setStudents] = useState<Student[]>([]);
   const [devices, setDevices] = useState<Device[]>([]);
   const [logs, setLogs] = useState<
@@ -24,9 +26,13 @@ export default function Simulator() {
   const [error, setError] = useState<string | null>(null);
 
   async function load() {
+    const scope = scopeQuery(tenant);
     const [s, d, l] = await Promise.all([
-      api.listStudents(),
-      api.listDevices(),
+      api.listStudents(scope),
+      api.listDevices({
+        schoolId: tenant.schoolId || undefined,
+        classId: tenant.classId || undefined,
+      }),
       api.connectorLogs(),
     ]);
     const activeDevices = d.devices.filter((x) => x.status !== "disabled");
@@ -46,8 +52,10 @@ export default function Simulator() {
   }
 
   useEffect(() => {
+    if (!tenant.ready) return;
     load().catch((e) => setError(String(e.message || e)));
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tenant.ready, tenant.schoolId, tenant.classId, tenant.deviceId]);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();

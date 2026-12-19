@@ -18,11 +18,28 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export type Enrollment = { face: boolean; passcode: boolean };
 
-export type Student = {
+export type School = {
   id: string;
   name: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type ClassRow = {
+  id: string;
+  schoolId: string;
+  name: string;
+  code: string | null;
+};
+
+export type Student = {
+  id: string;
+  userId?: string;
+  name: string;
+  schoolId?: string | null;
   classId: string | null;
   className: string | null;
+  deviceId?: string | null;
   status: string;
   enrollment: Enrollment;
   hasPasscode: boolean;
@@ -34,6 +51,10 @@ export type Device = {
   lanHost: string;
   port: number;
   siteId: string | null;
+  schoolId?: string | null;
+  classId?: string | null;
+  schoolName?: string | null;
+  className?: string | null;
   hasDeviceKey?: boolean;
   hasApiPassword?: boolean;
   status: string;
@@ -47,6 +68,8 @@ export type Punch = {
   studentName?: string;
   deviceId: string;
   deviceName?: string;
+  schoolId?: string | null;
+  classId?: string | null;
   sessionId: string | null;
   modality: string;
   recognizedAt: string;
@@ -66,8 +89,32 @@ export type Session = {
   closedAt: string | null;
 };
 
+function withQuery(path: string, qs?: Record<string, string | undefined>) {
+  if (!qs) return path;
+  const params = new URLSearchParams();
+  Object.entries(qs).forEach(([k, v]) => {
+    if (v) params.set(k, v);
+  });
+  const q = params.toString();
+  return `${path}${q ? `?${q}` : ""}`;
+}
+
 export const api = {
-  listStudents: () => request<{ students: Student[] }>("/students"),
+  listSchools: () => request<{ schools: School[] }>("/schools"),
+  createSchool: (body: { name: string; id?: string }) =>
+    request<School>("/schools", { method: "POST", body: JSON.stringify(body) }),
+  listClasses: (qs?: Record<string, string | undefined>) =>
+    request<{ classes: ClassRow[] }>(withQuery("/classes", qs)),
+  createClass: (body: {
+    schoolId: string;
+    name: string;
+    code?: string;
+    id?: string;
+  }) =>
+    request<ClassRow>("/classes", { method: "POST", body: JSON.stringify(body) }),
+
+  listStudents: (qs?: Record<string, string | undefined>) =>
+    request<{ students: Student[] }>(withQuery("/students", qs)),
   createStudent: (body: {
     id?: string;
     name: string;
@@ -109,12 +156,15 @@ export const api = {
   revokePasscode: (id: string) =>
     request(`/students/${id}/enrollment/passcode`, { method: "DELETE" }),
 
-  listDevices: () => request<{ devices: Device[] }>("/devices"),
+  listDevices: (qs?: Record<string, string | undefined>) =>
+    request<{ devices: Device[] }>(withQuery("/devices", qs)),
   createDevice: (body: {
     name: string;
     lanHost: string;
     port?: number;
     siteId?: string;
+    schoolId: string;
+    classId: string;
     deviceKey?: string;
     apiPassword?: string;
   }) =>
@@ -126,6 +176,8 @@ export const api = {
       lanHost?: string;
       port?: number;
       siteId?: string;
+      schoolId?: string;
+      classId?: string;
       deviceKey?: string;
       apiPassword?: string;
     },
@@ -158,16 +210,8 @@ export const api = {
       { method: "DELETE", body: "{}" },
     ),
 
-  listPunches: (qs: Record<string, string | undefined>) => {
-    const params = new URLSearchParams();
-    Object.entries(qs).forEach(([k, v]) => {
-      if (v) params.set(k, v);
-    });
-    const q = params.toString();
-    return request<{ punches: Punch[] }>(
-      `/attendance/punches${q ? `?${q}` : ""}`,
-    );
-  },
+  listPunches: (qs: Record<string, string | undefined>) =>
+    request<{ punches: Punch[] }>(withQuery("/attendance/punches", qs)),
   voidPunch: (id: string) =>
     request(`/attendance/punches/${id}/void`, { method: "POST", body: "{}" }),
 

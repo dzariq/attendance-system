@@ -1,7 +1,9 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api, formatTime, type Device } from "../api";
+import { useTenant } from "../tenant";
 
 export default function Devices() {
+  const tenant = useTenant();
   const [devices, setDevices] = useState<Device[]>([]);
   const [flash, setFlash] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -10,18 +12,38 @@ export default function Devices() {
     lanHost: "192.168.0.250",
     port: "8080",
     siteId: "campus-lan",
+    schoolId: "",
+    classId: "",
     deviceKey: "",
     apiPassword: "password",
   });
 
+  const classOptions = tenant.classes.filter(
+    (c) => c.schoolId === (form.schoolId || tenant.schoolId),
+  );
+
   async function load() {
-    const data = await api.listDevices();
+    const data = await api.listDevices({
+      schoolId: tenant.schoolId || undefined,
+      classId: tenant.classId || undefined,
+    });
     setDevices(data.devices);
+    await tenant.refresh();
   }
 
   useEffect(() => {
+    setForm((f) => ({
+      ...f,
+      schoolId: f.schoolId || tenant.schoolId,
+      classId: f.classId || tenant.classId,
+    }));
+  }, [tenant.schoolId, tenant.classId]);
+
+  useEffect(() => {
+    if (!tenant.ready) return;
     load().catch((e) => setError(String(e.message || e)));
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tenant.ready, tenant.schoolId, tenant.classId]);
 
   async function onCreate(e: FormEvent) {
     e.preventDefault();
@@ -32,6 +54,8 @@ export default function Devices() {
         lanHost: form.lanHost,
         port: Number(form.port) || 8080,
         siteId: form.siteId || undefined,
+        schoolId: form.schoolId,
+        classId: form.classId,
         deviceKey: form.deviceKey || undefined,
         apiPassword: form.apiPassword || "password",
       });
@@ -40,6 +64,8 @@ export default function Devices() {
         lanHost: "192.168.0.250",
         port: "8080",
         siteId: "",
+        schoolId: tenant.schoolId,
+        classId: tenant.classId,
         deviceKey: "",
         apiPassword: "password",
       });
@@ -68,8 +94,9 @@ export default function Devices() {
           <h1>Devices</h1>
           <p>
             Register VF105 terminals running the DejaOS access sample on{" "}
-            <strong>:8080</strong> (not wiki Vbar :8060). Connector talks LAN
-            HTTP with the web login password.
+            <strong>:8080</strong> (not wiki Vbar :8060). Each device is tied to
+            one school class. Connector talks LAN HTTP with the web login
+            password.
           </p>
         </div>
       </div>
@@ -123,6 +150,40 @@ export default function Devices() {
             />
           </div>
           <div className="field">
+            <label htmlFor="dschool">School</label>
+            <select
+              id="dschool"
+              required
+              value={form.schoolId}
+              onChange={(e) =>
+                setForm({ ...form, schoolId: e.target.value, classId: "" })
+              }
+            >
+              <option value="">Select school</option>
+              {tenant.schools.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="dclass">Class</label>
+            <select
+              id="dclass"
+              required
+              value={form.classId}
+              onChange={(e) => setForm({ ...form, classId: e.target.value })}
+            >
+              <option value="">Select class</option>
+              {classOptions.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
             <label htmlFor="dsite">Site</label>
             <input
               id="dsite"
@@ -150,6 +211,7 @@ export default function Devices() {
           <thead>
             <tr>
               <th>Name</th>
+              <th>School / class</th>
               <th>LAN</th>
               <th>Site</th>
               <th>Status</th>
@@ -165,6 +227,12 @@ export default function Devices() {
                   <div className="muted" style={{ fontSize: "0.8rem" }}>
                     {d.id}
                     {d.hasApiPassword ? " · api pass set" : ""}
+                  </div>
+                </td>
+                <td>
+                  {d.schoolName || d.schoolId || "—"}
+                  <div className="muted" style={{ fontSize: "0.8rem" }}>
+                    {d.className || d.classId || "unbound"}
                   </div>
                 </td>
                 <td>
@@ -262,7 +330,7 @@ export default function Devices() {
                       type="button"
                       onClick={async () => {
                         const ok = window.confirm(
-                          `Delete ${d.name} (${d.id}) from GateMark?\n\nThis removes the device from the list and its local punches. The physical VF105 is unchanged.`,
+                          `Delete ${d.name} (${d.id}) from GateMark?\n\nThis removes the device, its local students, and its punches. The physical VF105 is unchanged.`,
                         );
                         if (!ok) return;
                         setError(null);

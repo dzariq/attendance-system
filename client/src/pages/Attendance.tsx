@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, formatTime, type Device, type Punch, type Student } from "../api";
+import { scopeQuery, useTenant } from "../tenant";
 
 export default function Attendance() {
+  const tenant = useTenant();
   const [punches, setPunches] = useState<Punch[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [devices, setDevices] = useState<Device[]>([]);
@@ -14,11 +16,23 @@ export default function Attendance() {
   const [error, setError] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
 
+  function scopedFilters() {
+    return {
+      ...filters,
+      ...scopeQuery(tenant),
+      deviceId: filters.deviceId || tenant.deviceId || undefined,
+    };
+  }
+
   async function load() {
+    const scope = scopeQuery(tenant);
     const [p, s, d] = await Promise.all([
-      api.listPunches(filters),
-      api.listStudents(),
-      api.listDevices(),
+      api.listPunches({ ...filters, ...scope, deviceId: filters.deviceId || tenant.deviceId }),
+      api.listStudents(scope),
+      api.listDevices({
+        schoolId: tenant.schoolId || undefined,
+        classId: tenant.classId || undefined,
+      }),
     ]);
     setPunches(p.punches);
     setStudents(s.students);
@@ -26,14 +40,15 @@ export default function Attendance() {
   }
 
   useEffect(() => {
+    if (!tenant.ready) return;
     load().catch((e) => setError(String(e.message || e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [tenant.ready, tenant.schoolId, tenant.classId, tenant.deviceId]);
 
   async function applyFilters() {
     setError(null);
     try {
-      const p = await api.listPunches(filters);
+      const p = await api.listPunches(scopedFilters());
       setPunches(p.punches);
     } catch (err) {
       setError(String((err as Error).message));
@@ -56,7 +71,10 @@ export default function Attendance() {
       <div className="section-head">
         <div>
           <h1>Attendance</h1>
-          <p>List and filter punches ingested from device webhooks or the simulator.</p>
+          <p>
+            Punches for the selected school, class, and device. Filter further by
+            student, modality, or status.
+          </p>
         </div>
       </div>
 

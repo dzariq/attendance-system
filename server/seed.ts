@@ -1,5 +1,6 @@
 import { randomBytes, randomInt } from "node:crypto";
 import { sql, nowIso } from "./db.js";
+import { DEFAULT_CLASS_ID, DEFAULT_SCHOOL_ID } from "./tenant.js";
 
 function samplePasscode(): string {
   return String(randomInt(100000, 1000000));
@@ -46,14 +47,16 @@ export async function seedIfEmpty() {
 
   for (const d of devices) {
     await sql(
-      `INSERT INTO devices (id, name, lan_host, port, site_id, device_key, api_password, status, last_seen_at, sync_state, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'registered', $8, 'idle', $8, $8)`,
+      `INSERT INTO devices (id, name, lan_host, port, site_id, school_id, class_id, device_key, api_password, status, last_seen_at, sync_state, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'registered', $10, 'idle', $10, $10)`,
       [
         d.id,
         d.name,
         d.lan_host,
         d.port,
         d.site_id,
+        DEFAULT_SCHOOL_ID,
+        DEFAULT_CLASS_ID,
         d.device_key,
         d.api_password,
         now,
@@ -111,13 +114,15 @@ export async function seedIfEmpty() {
 
   for (const s of students) {
     await sql(
-      `INSERT INTO students (id, name, class_id, class_name, status, face_enrolled, passcode_enrolled, passcode, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, $8, $8)`,
+      `INSERT INTO students (id, user_id, name, school_id, class_id, class_name, device_id, status, face_enrolled, passcode_enrolled, passcode, created_at, updated_at)
+       VALUES ($1, $1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $10)`,
       [
         s.id,
         s.name,
-        s.class_id,
-        s.class_name,
+        DEFAULT_SCHOOL_ID,
+        DEFAULT_CLASS_ID,
+        "Form 3A",
+        "dev_vf105_gate",
         s.face_enrolled,
         s.passcode_enrolled,
         s.passcode,

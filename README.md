@@ -27,16 +27,17 @@ npm run dev
 - UI: [http://localhost:5173](http://localhost:5173)
 - API: [http://localhost:8787/api/v1](http://localhost:8787/api/v1)
 
-Local data uses PGlite in `.pglite/` (Postgres when `DATABASE_URL` is set). Seeded on first boot when empty (5 students, VF105 @ `192.168.0.250:8080`, simulator device, 1 open session).
+Local data uses PGlite in `.pglite/` (Postgres when `DATABASE_URL` is set). Seeded on first boot when empty (5 students, VF105 @ `192.168.0.250:8080`, simulator device, 1 open session). Tenant = school. Each VF device is bound to one school class. Students and punches are scoped to school + class + device.
 
 ## Admin pages
 
 | Page | Path | What it does |
 |------|------|----------------|
 | Home | `/` | Brand hero + entry CTAs |
+| Schools | `/schools` | Add schools (tenants) and classes |
 | Students | `/students` | Pull users from VF105; Delete removes person on GateMark and device |
 | Attendance | `/attendance` | List/filter punches; void corrections |
-| Devices | `/devices` | Register LAN host:8080, bootstrap / config / ping / pull records |
+| Devices | `/devices` | Register LAN host:8080 bound to a school class; bootstrap / config / ping / pull records |
 | Sessions | `/sessions` | Open/close attendance windows |
 | Simulator | `/simulator` | Fire a face/passcode recognition into the webhook |
 
@@ -122,3 +123,5 @@ Webhook `deviceKey` must match the key stored for that device (set at registrati
 - v1 modalities: **face + passcode** only (fingerprint returns `501`).
 - Enrollment never creates attendance rows; punches never enroll.
 - Dedupes by `deviceId:personId:second:modality` plus a 90s same-student/device window.
+- Header School / Class / Device scope filters Students, Attendance, and Devices. Sessions stay GateMark-local.
+- People are created on the VF105 only. GateMark Students stays Pull users + Delete.
