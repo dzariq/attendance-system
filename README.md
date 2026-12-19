@@ -9,7 +9,13 @@ School admin portal for **face + passcode** attendance with VF105 terminals. Adm
 | **DejaOS access sample** (`vf105_v12_access_sdk2.0`) | **8080** | `POST /login` → `Authorization: <accessToken>` | **Yes** (this repo) |
 | Wiki Vbar VF HTTP (doc 640) | **8060** | body field `pass` | No — different paths (`/person/faceCreate`, `httpAddr`, …) |
 
-Physical unit: `http://192.168.0.250:8080` (web login password `password`). Face + passcode verified on-device. Cloud VMs cannot reach that LAN IP — run smoke tests from a Mac on the same network.
+Physical unit: `http://192.168.0.250:8080` (web login password `password`). Face + passcode verified on-device. Cloud VMs cannot reach that LAN IP — run the Mac service in [dzariq/attendance-local](https://github.com/dzariq/attendance-local). That service talks to the VF105, receives MQTT punches, pulls users, and pushes both to this cloud app.
+
+Cloud ingest (set the same `GATEWAY_SECRET` on Render and on the Mac; never commit it):
+
+- `POST /api/v1/gateway/punches` `{ deviceId, records: [{ userId, recognizedAt, modality, success }] }`
+- `POST /api/v1/gateway/users` `{ deviceId, users: [{ userId, name, face, passcode }] }`
+- Header: `Authorization: Bearer $GATEWAY_SECRET`
 
 Live recognition push on the DejaOS sample is **MQTT** (`access_device/v2/event/access`), not wiki `httpAddr`. GateMark ingests punches automatically:
 

@@ -15,7 +15,14 @@ const PORT = Number(process.env.PORT) || 8787;
 const seedResult = await seedIfEmpty();
 console.log(seedResult.message);
 await ensureDefaultTenant();
-await startLocalMqttBroker();
+// Render cannot reach the campus LAN. The Mac attendance-local service owns MQTT
+// and device HTTP, then pushes punches and users to this cloud process.
+const cloudHost = Boolean(process.env.RENDER);
+if (!cloudHost) {
+  await startLocalMqttBroker();
+} else {
+  console.log("[cloud] LAN MQTT broker and device polling stay on the Mac gateway");
+}
 
 const app = express();
 const corsOrigin = process.env.CORS_ORIGIN;
@@ -42,5 +49,5 @@ if (fs.existsSync(distDir)) {
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`Device Attendance API listening on http://127.0.0.1:${PORT}`);
   console.log(`REST base: http://127.0.0.1:${PORT}/api/v1`);
-  startRecordSync();
+  if (!cloudHost) startRecordSync();
 });

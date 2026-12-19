@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { Router } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import { nanoid } from "nanoid";
 import { sql, nowIso } from "./db.js";
 import * as connector from "./device-connector.js";
@@ -162,9 +162,30 @@ api.get("/health", (_req, res) => {
   res.json({ ok: true, service: "device-attendance", modalities: ["face", "passcode"] });
 });
 
+function requireGateway(req: Request, res: Response, next: NextFunction) {
+  const expected = process.env.GATEWAY_SECRET?.trim() ?? "";
+  if (!expected) {
+    return res.status(503).json({
+      error: "gateway_secret_unset",
+      message: "Set GATEWAY_SECRET on GateMark before the local gateway can sync.",
+    });
+  }
+  const header = String(req.get("authorization") || "");
+  const bearer = header.toLowerCase().startsWith("bearer ")
+    ? header.slice(7).trim()
+    : "";
+  const provided = bearer || String(req.get("x-gateway-secret") || "");
+  if (!provided || !secretsEqual(provided, expected)) {
+    return res.status(401).json({ error: "invalid gateway credentials" });
+  }
+  next();
+}
+
 // Admin / portal routes require a signed-in Cursor viewer (simulated in local dev).
+// Gateway routes use GATEWAY_SECRET instead — the Mac service cannot present a Cursor session.
 api.use((req, res, next) => {
   if (req.path.startsWith("/webhooks/")) return next();
+  if (req.path.startsWith("/gateway/")) return next();
   if (req.path === "/health") return next();
   return requireViewer(req, res, next);
 });
@@ -746,66 +767,23 @@ export async function ingestDeviceRecords(
   return punches;
 }
 
-export async function ingestMqttAccess(
+type GatewayUser = {
+  userId: string;
+  name: string;
+  face: boolean;
+  passcode: boolean;
+};
+
+async function upsertDeviceUsers(
   row: Record<string, unknown>,
-  payload: Record<string, unknown>,
+  users: GatewayUser[],
 ) {
-  const batch = Array.isArray(payload.data)
-    ? (payload.data as Record<string, unknown>[])
-    : payload.data && typeof payload.data === "object"
-      ? [payload.data as Record<string, unknown>]
-      : Array.isArray(payload.records)
-        ? (payload.records as Record<string, unknown>[])
-        : [];
-  const records = batch.map((record) => {
-    const ts = Number(record.timeStamp ?? record.time);
-    const recognizedAt = Number.isFinite(ts)
-      ? new Date(String(ts).length > 12 ? ts : ts * 1000).toISOString()
-      : nowIso();
-    const type = record.type as string | number | undefined;
-    const modality =
-      String(type) === "300"
-        ? "face"
-        : String(type) === "400"
-          ? "passcode"
-          : String(type || "face");
-    return {
-      id: record.id != null ? String(record.id) : payload.serialNo != null ? String(payload.serialNo) : undefined,
-      userId: record.userId != null ? String(record.userId) : undefined,
-      success: record.result == null || Number(record.result) === 0,
-      recognizedAt,
-      modality,
-    };
-  });
-  return ingestDeviceRecords(row, records, "mqtt_access");
-}
-
-api.post("/devices/:deviceId/users/pull", async (req, res) => {
-  const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [
-    req.params.deviceId,
-  ]);
-  const row = rows[0];
-  if (!row) return res.status(404).json({ error: "Device not found" });
-  const unboundUsers = await requireDeviceBound(row);
-  if (unboundUsers) {
-    return res.status(400).json({ error: unboundUsers, deviceId: row.id });
-  }
-  const result = await connector.pullUsers(deviceTarget(row), {
-    pageSize: Number(req.body?.size ?? 50),
-    maxPages: Number(req.body?.maxPages ?? 40),
-  });
-  if (!result.ok || !result.users) {
-    const status = result.authFailed ? 401 : 502;
-    return res.status(status).json({ deviceId: row.id, ...result });
-  }
-
   const klass = await classRow(String(row.class_id));
   const className = klass ? String(klass.name) : String(row.class_id);
-
   const students = [];
   let created = 0;
   let updated = 0;
-  for (const user of result.users) {
+  for (const user of users) {
     const now = nowIso();
     const existing = await findStudentForDevice(String(row.id), user.userId);
     if (!existing) {
@@ -883,6 +861,67 @@ api.post("/devices/:deviceId/users/pull", async (req, res) => {
     row.id,
   ]);
 
+  return { created, updated, students };
+}
+
+export async function ingestMqttAccess(
+  row: Record<string, unknown>,
+  payload: Record<string, unknown>,
+) {
+  const batch = Array.isArray(payload.data)
+    ? (payload.data as Record<string, unknown>[])
+    : payload.data && typeof payload.data === "object"
+      ? [payload.data as Record<string, unknown>]
+      : Array.isArray(payload.records)
+        ? (payload.records as Record<string, unknown>[])
+        : [];
+  const records = batch.map((record) => {
+    const ts = Number(record.timeStamp ?? record.time);
+    const recognizedAt = Number.isFinite(ts)
+      ? new Date(String(ts).length > 12 ? ts : ts * 1000).toISOString()
+      : nowIso();
+    const type = record.type as string | number | undefined;
+    const modality =
+      String(type) === "300"
+        ? "face"
+        : String(type) === "400"
+          ? "passcode"
+          : String(type || "face");
+    return {
+      id: record.id != null ? String(record.id) : payload.serialNo != null ? String(payload.serialNo) : undefined,
+      userId: record.userId != null ? String(record.userId) : undefined,
+      success: record.result == null || Number(record.result) === 0,
+      recognizedAt,
+      modality,
+    };
+  });
+  return ingestDeviceRecords(row, records, "mqtt_access");
+}
+
+api.post("/devices/:deviceId/users/pull", async (req, res) => {
+  const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [
+    req.params.deviceId,
+  ]);
+  const row = rows[0];
+  if (!row) return res.status(404).json({ error: "Device not found" });
+  const unboundUsers = await requireDeviceBound(row);
+  if (unboundUsers) {
+    return res.status(400).json({ error: unboundUsers, deviceId: row.id });
+  }
+  const result = await connector.pullUsers(deviceTarget(row), {
+    pageSize: Number(req.body?.size ?? 50),
+    maxPages: Number(req.body?.maxPages ?? 40),
+  });
+  if (!result.ok || !result.users) {
+    const status = result.authFailed ? 401 : 502;
+    return res.status(status).json({ deviceId: row.id, ...result });
+  }
+
+  const { created, updated, students } = await upsertDeviceUsers(
+    row,
+    result.users,
+  );
+
   res.json({
     deviceId: row.id,
     pulled: result.users.length,
@@ -895,6 +934,61 @@ api.post("/devices/:deviceId/users/pull", async (req, res) => {
       (created || updated
         ? ` · ${created} created, ${updated} updated in Students`
         : ""),
+  });
+});
+
+api.get("/gateway/health", requireGateway, (_req, res) => {
+  res.json({ ok: true, service: "gatemark-gateway-ingest" });
+});
+
+api.post("/gateway/punches", requireGateway, async (req, res) => {
+  const deviceId = String(req.body?.deviceId || "");
+  if (!deviceId) return res.status(400).json({ error: "deviceId required" });
+  const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [deviceId]);
+  const row = rows[0];
+  if (!row) return res.status(404).json({ error: "Device not found" });
+
+  const records = Array.isArray(req.body?.records) ? req.body.records : [];
+  const punches = await ingestDeviceRecords(row, records, "gateway");
+  res.json({
+    deviceId,
+    ingested: punches.filter((p: { created?: boolean }) => p.created).length,
+    punches,
+  });
+});
+
+api.post("/gateway/users", requireGateway, async (req, res) => {
+  const deviceId = String(req.body?.deviceId || "");
+  if (!deviceId) return res.status(400).json({ error: "deviceId required" });
+  const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [deviceId]);
+  const row = rows[0];
+  if (!row) return res.status(404).json({ error: "Device not found" });
+  const unbound = await requireDeviceBound(row);
+  if (unbound) {
+    return res.status(400).json({ error: unbound, deviceId });
+  }
+
+  const rawUsers = Array.isArray(req.body?.users) ? req.body.users : [];
+  const users: GatewayUser[] = [];
+  for (const item of rawUsers) {
+    const userId = item?.userId != null ? String(item.userId).trim() : "";
+    if (!userId) continue;
+    const nameRaw = item?.name != null ? String(item.name).trim() : "";
+    users.push({
+      userId,
+      name: nameRaw || userId,
+      face: Boolean(item?.face),
+      passcode: Boolean(item?.passcode),
+    });
+  }
+
+  const { created, updated, students } = await upsertDeviceUsers(row, users);
+  res.json({
+    deviceId,
+    upserted: users.length,
+    created,
+    updated,
+    students,
   });
 });
 
