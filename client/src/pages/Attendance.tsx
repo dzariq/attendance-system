@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, formatTime, type Device, type Punch, type Student } from "../api";
 import { scopeQuery, useTenant } from "../tenant";
 
@@ -15,41 +15,62 @@ export default function Attendance() {
   });
   const [error, setError] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
 
   function scopedFilters() {
     return {
-      ...filters,
+      ...filtersRef.current,
       ...scopeQuery(tenant),
-      deviceId: filters.deviceId || tenant.deviceId || undefined,
+      deviceId: filtersRef.current.deviceId || tenant.deviceId || undefined,
     };
   }
 
-  async function load() {
+  async function loadLookups() {
     const scope = scopeQuery(tenant);
-    const [p, s, d] = await Promise.all([
-      api.listPunches({ ...filters, ...scope, deviceId: filters.deviceId || tenant.deviceId }),
+    const [s, d] = await Promise.all([
       api.listStudents(scope),
       api.listDevices({
         schoolId: tenant.schoolId || undefined,
         classId: tenant.classId || undefined,
       }),
     ]);
-    setPunches(p.punches);
     setStudents(s.students);
     setDevices(d.devices);
   }
 
+  async function loadPunches() {
+    const p = await api.listPunches(scopedFilters());
+    setPunches(p.punches);
+  }
+
   useEffect(() => {
     if (!tenant.ready) return;
-    load().catch((e) => setError(String(e.message || e)));
+    let alive = true;
+    const tick = async () => {
+      try {
+        await loadPunches();
+        if (alive) setError(null);
+      } catch (e) {
+        if (alive) setError(String((e as Error).message || e));
+      }
+    };
+    loadLookups().catch((e) => {
+      if (alive) setError(String(e.message || e));
+    });
+    void tick();
+    const id = window.setInterval(() => void tick(), 2000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenant.ready, tenant.schoolId, tenant.classId, tenant.deviceId]);
 
   async function applyFilters() {
     setError(null);
     try {
-      const p = await api.listPunches(scopedFilters());
-      setPunches(p.punches);
+      await loadPunches();
     } catch (err) {
       setError(String((err as Error).message));
     }
@@ -72,7 +93,8 @@ export default function Attendance() {
         <div>
           <h1>Attendance</h1>
           <p>
-            Punches for the selected school, class, and device. Filter further by
+            Punches for the selected school, class, and device. VF105 punches
+            appear here automatically within a few seconds. Filter further by
             student, modality, or status.
           </p>
         </div>
@@ -212,7 +234,8 @@ export default function Attendance() {
         </table>
         {punches.length === 0 && (
           <p className="empty">
-            No punches yet — use the Simulator to post a recognition event.
+            No punches yet. Verify a face or passcode on the VF105 — this page
+            updates automatically.
           </p>
         )}
       </div>

@@ -4,6 +4,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { api } from "./routes.js";
+import { startRecordSync } from "./record-sync.js";
 import { seedIfEmpty } from "./seed.js";
 import { ensureDefaultTenant } from "./tenant.js";
 
@@ -39,4 +40,5 @@ if (fs.existsSync(distDir)) {
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`Device Attendance API listening on http://127.0.0.1:${PORT}`);
   console.log(`REST base: http://127.0.0.1:${PORT}/api/v1`);
+  startRecordSync();
 });

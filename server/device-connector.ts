@@ -747,9 +747,41 @@ export async function pullUsers(
   }
 }
 
+export type DeviceLiveConfig = {
+  sn: string;
+  uuid: string;
+  mqttAddr: string;
+  mqttUsername: string;
+  mqttPassword: string;
+  mqttPrefix: string;
+};
+
+export async function readLiveConfig(
+  target: DeviceTarget,
+): Promise<DeviceLiveConfig> {
+  const cfg = await authedPost(target, "/getConfig", "");
+  const data = (cfg.data || {}) as Record<string, unknown>;
+  const sys = (data.sys as Record<string, unknown> | undefined) || {};
+  const mqtt = (data.mqtt as Record<string, unknown> | undefined) || {};
+  return {
+    sn: String(sys.sn || ""),
+    uuid: String(sys.uuid || ""),
+    mqttAddr: String(mqtt.addr || data["mqtt.addr"] || ""),
+    mqttUsername: String(mqtt.username || data["mqtt.username"] || ""),
+    mqttPassword: String(mqtt.password || data["mqtt.password"] || ""),
+    mqttPrefix: String(mqtt.prefix || data["mqtt.prefix"] || ""),
+  };
+}
+
 export async function pullRecords(
   target: DeviceTarget,
-  opts: { page?: number; size?: number; startTime?: number; endTime?: number } = {},
+  opts: {
+    page?: number;
+    size?: number;
+    startTime?: number;
+    endTime?: number;
+    quiet?: boolean;
+  } = {},
 ): Promise<ConnectorResult & { records?: DeviceRecord[] }> {
   const action = "getRecord";
   try {
@@ -780,24 +812,31 @@ export async function pullRecords(
         success: resultOk(r.result),
       };
     });
-    await log(target.deviceId, action, {
-      count: records.length,
-      page: opts.page ?? 0,
-    });
+    if (!opts.quiet) {
+      await log(target.deviceId, action, {
+        count: records.length,
+        page: opts.page ?? 0,
+      });
+    }
     return {
       ok: true,
       stubbed: false,
       action,
       message: `Pulled ${records.length} record(s) from ${baseUrl(target)}`,
       records,
-      data: { total: (payload as { total?: number } | null)?.total },
+      data: {
+        total: (payload as { total?: number } | null)?.total,
+        totalPage: (payload as { totalPage?: number } | null)?.totalPage,
+      },
     };
   } catch (err) {
     const result = failureResult(action, err);
-    await log(target.deviceId, action, {
-      error: result.message,
-      authFailed: Boolean(result.authFailed),
-    });
+    if (!opts.quiet) {
+      await log(target.deviceId, action, {
+        error: result.message,
+        authFailed: Boolean(result.authFailed),
+      });
+    }
     return result;
   }
 }

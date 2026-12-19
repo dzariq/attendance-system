@@ -686,34 +686,7 @@ api.post("/devices/:deviceId/records/pull", async (req, res) => {
     return res.status(status).json({ deviceId: row.id, ...result });
   }
 
-  const punches = [];
-  for (const record of result.records) {
-    if (!record.success || !record.userId) continue;
-    const known = await findStudentForDevice(String(row.id), record.userId);
-    if (!known) {
-      punches.push({
-        recordId: record.id,
-        created: false,
-        skipped: "unknown_student",
-        userId: record.userId,
-      });
-      continue;
-    }
-    const ingested = await ingestPunch({
-      deviceId: String(row.id),
-      personId: record.userId,
-      time: record.recognizedAt,
-      type: record.modality,
-      deviceKey: String(row.device_key || ""),
-      raw: record,
-      source: "records_pull",
-    });
-    punches.push({
-      recordId: record.id,
-      created: ingested.created,
-      punch: ingested.punch,
-    });
-  }
+  const punches = await ingestDeviceRecords(row, result.records, "records_pull");
 
   const now = nowIso();
   await sql(`UPDATE devices SET last_seen_at=$1, updated_at=$2 WHERE id=$3`, [
@@ -730,6 +703,80 @@ api.post("/devices/:deviceId/records/pull", async (req, res) => {
     ...result,
   });
 });
+
+export async function ingestDeviceRecords(
+  row: Record<string, unknown>,
+  records: {
+    id?: string;
+    userId?: string;
+    success?: boolean;
+    recognizedAt?: string;
+    modality?: string;
+  }[],
+  source: string,
+) {
+  const punches = [];
+  for (const record of records) {
+    if (!record.success || !record.userId) continue;
+    const known = await findStudentForDevice(String(row.id), record.userId);
+    if (!known) {
+      punches.push({
+        recordId: record.id,
+        created: false,
+        skipped: "unknown_student",
+        userId: record.userId,
+      });
+      continue;
+    }
+    const ingested = await ingestPunch({
+      deviceId: String(row.id),
+      personId: record.userId,
+      time: record.recognizedAt || nowIso(),
+      type: record.modality || "face",
+      deviceKey: String(row.device_key || ""),
+      raw: record,
+      source,
+    });
+    punches.push({
+      recordId: record.id,
+      created: ingested.created,
+      punch: ingested.punch,
+    });
+  }
+  return punches;
+}
+
+export async function ingestMqttAccess(
+  row: Record<string, unknown>,
+  payload: Record<string, unknown>,
+) {
+  const batch = Array.isArray(payload.data)
+    ? (payload.data as Record<string, unknown>[])
+    : Array.isArray(payload.records)
+      ? (payload.records as Record<string, unknown>[])
+      : [];
+  const records = batch.map((record) => {
+    const ts = Number(record.timeStamp ?? record.time);
+    const recognizedAt = Number.isFinite(ts)
+      ? new Date(String(ts).length > 12 ? ts : ts * 1000).toISOString()
+      : nowIso();
+    const type = record.type as string | number | undefined;
+    const modality =
+      String(type) === "300"
+        ? "face"
+        : String(type) === "400"
+          ? "passcode"
+          : String(type || "face");
+    return {
+      id: record.id != null ? String(record.id) : payload.serialNo != null ? String(payload.serialNo) : undefined,
+      userId: record.userId != null ? String(record.userId) : undefined,
+      success: record.result == null || Number(record.result) === 0,
+      recognizedAt,
+      modality,
+    };
+  });
+  return ingestDeviceRecords(row, records, "mqtt_access");
+}
 
 api.post("/devices/:deviceId/users/pull", async (req, res) => {
   const rows = await sql(`SELECT * FROM devices WHERE id = $1`, [

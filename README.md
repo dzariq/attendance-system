@@ -11,11 +11,15 @@ School admin portal for **face + passcode** attendance with VF105 terminals. Adm
 
 Physical unit: `http://192.168.0.250:8080` (web login password `password`). Face + passcode verified on-device. Cloud VMs cannot reach that LAN IP — run smoke tests from a Mac on the same network.
 
-Live recognition push on the DejaOS sample is **MQTT** (`access_device/v2/event/access`), not wiki `httpAddr`. GateMark ingests punches via:
+Live recognition push on the DejaOS sample is **MQTT** (`access_device/v2/event/access`), not wiki `httpAddr`. GateMark ingests punches automatically:
 
-1. `POST /api/v1/devices/{id}/records/pull` → device `/getRecord`
-2. Optional HTTP webhook (wiki shape or MQTT-bridged batch) at `/api/v1/webhooks/devices/{id}/recognition`
-3. Built-in simulator (no hardware)
+1. Background poll of device `/getRecord` every 2 seconds for bound LAN terminals
+2. MQTT listen on the device’s configured broker for `access_device/v2/event/access`
+3. Manual `POST /api/v1/devices/{id}/records/pull` (Devices → Pull records)
+4. Optional HTTP webhook (wiki shape or MQTT-bridged batch) at `/api/v1/webhooks/devices/{id}/recognition`
+5. Built-in simulator (no hardware)
+
+The Attendance page refreshes every 2 seconds so new punches show without a manual pull.
 
 ## Quick start
 
@@ -37,7 +41,7 @@ Local data uses PGlite in `.pglite/` (Postgres when `DATABASE_URL` is set). Seed
 | Schools | `/schools` | Add schools (tenants) |
 | Classes | `/classes` | Create/edit classes; assign one VF device; start/end a GateMark-local session for that class device |
 | Students | `/students` | Pull users from VF105; Delete removes person on GateMark and device |
-| Attendance | `/attendance` | List/filter punches; void corrections |
+| Attendance | `/attendance` | List/filter punches; live VF105 ingest; void corrections |
 | Devices | `/devices` | Register LAN host:8080; assign to a class from Classes; bootstrap / config / ping / pull records |
 | Sessions | `/sessions` | Open/close attendance windows; class sessions can also start/end on Classes |
 | Simulator | `/simulator` | Fire a face/passcode recognition into the webhook |
@@ -68,7 +72,8 @@ curl -s -X POST http://localhost:8787/api/v1/students/STU2024005/enrollment/face
   -H 'content-type: application/json' \
   -d '{"replace":true,"deviceIds":["dev_vf105_gate"],"photoBase64":"<JPEG_BASE64>"}'
 
-# 6. After face/passcode punches on the terminal, pull records into attendance
+# 6. Face/passcode punches on the terminal appear on Attendance automatically.
+#    Pull records is optional if you want an immediate manual sync.
 curl -s -X POST http://localhost:8787/api/v1/devices/dev_vf105_gate/records/pull \
   -H 'content-type: application/json' \
   -d '{"page":0,"size":50}'
@@ -125,6 +130,7 @@ Webhook `deviceKey` must match the key stored for that device (set at registrati
 - Enrollment never creates attendance rows; punches never enroll.
 - Dedupes by `deviceId:personId:second:modality` plus a 90s same-student/device window.
 - Header School / Class / Device scope filters Students, Attendance, and Devices. Sessions stay GateMark-local.
+- Bound LAN devices are polled for pass records, and MQTT access events are ingested live. Attendance refreshes without Pull records.
 - A class owns one VF device. Assign that device on Classes.
 - Start/end a class session on Classes. The session stays GateMark-local and is scoped to that class device.
 - People are created on the VF105 only. GateMark Students stays Pull users + Delete.
